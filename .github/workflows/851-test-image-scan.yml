@@ -1,0 +1,14 @@
+name: 851 test image-scan
+
+on: pull_request
+
+permissions: {}
+
+jobs:
+  image-scan:
+    permissions:
+      packages: read
+      id-token: write
+    uses: metacensus/skills/.github/workflows/image-scan.yml@c975c84495b4a426d1263cdbdf02f248add411ce
+    with:
+      image: docker.io/metacensus/service-api-standard:v0.3.0
