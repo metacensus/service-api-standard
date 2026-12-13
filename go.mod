@@ -1,11 +1,11 @@
 module github.com/metacensus/service-api-standard
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jackc/puddle/v2 v2.2.2
-	github.com/metacensus/library-api v0.14.0
+	github.com/metacensus/library-api v0.15.0
 	github.com/testcontainers/testcontainers-go v0.44.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0
 	golang.org/x/crypto v0.57.0
