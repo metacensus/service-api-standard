@@ -7,10 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/metacensus/api/go/contract"
-	v1 "github.com/metacensus/api/go/metacensus/v1"
-	"github.com/metacensus/api/go/signing"
-	"github.com/metacensus/api/go/store"
+	"github.com/metacensus/library-api/go/contract"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
 )
 

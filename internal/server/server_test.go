@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	apiserver "github.com/metacensus/api/go/server"
-	"github.com/metacensus/api/go/server/routes"
+	apiserver "github.com/metacensus/library-api/go/server"
+	"github.com/metacensus/library-api/go/server/routes"
 )
 
 // panicking mounts one route that panics.

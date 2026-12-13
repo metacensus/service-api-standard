@@ -1,8 +1,8 @@
 package postgres
 
 import (
-	v1 "github.com/metacensus/api/go/metacensus/v1"
-	"github.com/metacensus/api/go/store"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/store"
 )
 
 // validateProp refuses a prop that names no topic; one that names a missing

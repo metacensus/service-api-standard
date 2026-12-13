@@ -1,5 +1,5 @@
 // Command service is the MetaCensus API over Postgres: it wires a
-// postgres-backed store.Store into metacensus/api's go/service and serves it.
+// postgres-backed store.Store into metacensus/library-api's go/service and serves it.
 package main
 
 import (
@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/metacensus/api/go/service"
-	"github.com/metacensus/api/go/signing"
+	"github.com/metacensus/library-api/go/service"
+	"github.com/metacensus/library-api/go/signing"
 
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres"

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"time"
 
-	apiserver "github.com/metacensus/api/go/server"
-	"github.com/metacensus/api/go/server/routes"
+	apiserver "github.com/metacensus/library-api/go/server"
+	"github.com/metacensus/library-api/go/server/routes"
 )
 
 const shutdownGrace = 10 * time.Second
