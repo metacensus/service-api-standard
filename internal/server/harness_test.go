@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/metacensus/api/go/service"
-	"github.com/metacensus/api/go/store"
+	"github.com/metacensus/library-api/go/service"
+	"github.com/metacensus/library-api/go/store"
 	"golang.org/x/crypto/bcrypt"
 )
 

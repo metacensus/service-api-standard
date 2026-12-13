@@ -2,7 +2,7 @@
 
 Decisions with no single declaration to sit beside. Per-declaration detail is a comment beside the code; the [README](README.md) orients an operator.
 
-A route is added in the contract first, then given a store method here. A new `store.Store` method reaches this repo last: service-api-chain implements it before api declares it, and this repo implements it in the bump pull request that brings the api release carrying it ([metacensus/api#97](https://github.com/metacensus/api/issues/97)). Nothing here gates an api change.
+A route is added in the contract first, then given a store method here. A new `store.Store` method reaches this repo last: service-api-chain implements it before api declares it, and this repo implements it in the bump pull request that brings the api release carrying it ([metacensus/library-api#97](https://github.com/metacensus/library-api/issues/97)). Nothing here gates an api change.
 
 ## Storage: whole records, constraint columns
 
@@ -24,9 +24,9 @@ How tests here are isolated from each other:
 - **A template database**: migrations run once into it, and every database a test touches is cloned from it. `pgtest` owns the container; pick `Shared` or `Fresh` by its doc.
 - **Not a transaction per test**: every store method commits its own transaction, so a test cannot wrap it. **Not a schema per test**: it couples the code under test to `search_path` and re-runs migrations each time.
 
-For an assistant writing a new store test: prove a promise of api's `go/store` by adding it to `storetest` in `metacensus/api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
+For an assistant writing a new store test: prove a promise of api's `go/store` by adding it to `storetest` in `metacensus/library-api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
 
 ## Not yet
 
 - **Sessions** are `auth.MemorySessions`: a restart logs everyone out and the service runs as one replica. A Postgres `auth.Sessions`, proven by api's `sessiontest`, is next.
-- **CORS** is the operator's (see `metacensus/api` README, "Open questions").
+- **CORS** is the operator's (see `metacensus/library-api` README, "Open questions").
