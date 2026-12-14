@@ -120,3 +120,16 @@ func appendMessage(ctx context.Context, tx pgx.Tx, record *v1.AnalysisMessage) e
 	_, err = tx.Exec(ctx, `INSERT INTO analysis_messages (spec_id, seq, record) VALUES ($1, $2, $3)`, record.GetAnalysisSpecId(), record.GetSeq(), doc)
 	return err
 }
+
+// SessionReaches is worker.Scope's: whether a spec of the topic whose session
+// has opened is specID, analysisID's spec, or reads runID in a revision.
+func (a *Analyses) SessionReaches(ctx context.Context, topicID, specID, analysisID, runID string) (bool, error) {
+	var reaches bool
+	err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analysis_specs s JOIN analysis_sessions ss ON ss.spec_id = s.id
+		WHERE s.topic_id = $1 AND (
+			($2 <> '' AND s.id = $2)
+			OR ($3 <> '' AND EXISTS (SELECT 1 FROM analyses an WHERE an.id = $3 AND an.spec_id = s.id))
+			OR ($4 <> '' AND EXISTS (SELECT 1 FROM analysis_spec_revisions r WHERE r.spec_id = s.id AND r.record->'selection'->>'runId' = $4))))`,
+		topicID, specID, analysisID, runID).Scan(&reaches)
+	return reaches, fail("SessionReaches", err)
+}

@@ -6,29 +6,60 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/store"
 )
 
 const identity = "system:serviceaccount:staging:stats-agent"
 
-// reviewer authenticates "worker-token" as identity and "other-token" as
+// Projected tokens are JWTs: three dot-separated segments.
+const (
+	workerToken = "h.worker.s"
+	otherToken  = "h.other.s"
+	forged      = "h.forged.s"
+	down        = "h.down.s"
+)
+
+// scope reaches spec "opened", analysis "of-opened" and run "read".
+type scope struct{}
+
+func (scope) SessionReaches(_ context.Context, topicID, specID, analysisID, runID string) (bool, error) {
+	return topicID == "topic-1" && (specID == "opened" || analysisID == "of-opened" || runID == "read"), nil
+}
+
+// reviewer authenticates workerToken as identity and otherToken as
 // another service account, refuses every other token, and fails on "down".
 type reviewer struct{}
 
 func (reviewer) Review(_ context.Context, token string) (string, error) {
 	switch token {
-	case "worker-token":
+	case workerToken:
 		return identity, nil
-	case "other-token":
+	case otherToken:
 		return "system:serviceaccount:staging:other", nil
-	case "down":
+	case down:
 		return "", errors.New("connection refused")
 	}
 	return "", ErrRefused
+}
+
+func spec(id string) map[string]string {
+	return map[string]string{"topicId": "topic-1", "analysisSpecId": id}
+}
+
+func TestAllowed_InTheManifest(t *testing.T) {
+	for rpc := range Allowed {
+		if !slices.ContainsFunc(routes.Routes, func(r routes.Route) bool {
+			return r.RPC == rpc && (r.Service == "AnalysisRoutes" || r.Service == "RunRoutes")
+		}) {
+			t.Errorf("Allowed names %s, which no analysis or run route serves", rpc)
+		}
+	}
 }
 
 func TestAdmission_Middleware(t *testing.T) {
@@ -37,24 +68,32 @@ func TestAdmission_Middleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &Admission{Identity: identity, Reviewer: reviewer{}, Users: users}
+	a := &Admission{Identity: identity, Reviewer: reviewer{}, Users: users, Scope: scope{}}
 	cases := []struct {
 		name   string
 		rpc    string
+		path   map[string]string
 		token  string
 		status int
 		code   string
 		caller string // the caller the session middleware resolves
 	}{
-		{"success - the worker on a route its binding reaches", "ListAnalysisMessages", "worker-token", http.StatusOK, "", identity},
-		{"success - the worker posting its reply", "ReplyAnalysisMessage", "worker-token", http.StatusOK, "", identity},
-		{"success - a member passes through", "SendAnalysisMessage", member.Access, http.StatusOK, "", "user-1"},
-		{"error - the worker on a route its binding does not reach", "SendAnalysisMessage", "worker-token", http.StatusForbidden, "not_member", ""},
-		{"error - the worker on a run write", "CreateResult", "worker-token", http.StatusForbidden, "not_member", ""},
-		{"error - another service account", "ListAnalysisMessages", "other-token", http.StatusUnauthorized, "unauthenticated", ""},
-		{"error - a token the review refuses", "ListAnalysisMessages", "forged", http.StatusUnauthorized, "unauthenticated", ""},
-		{"error - no token", "ListAnalysisMessages", "", http.StatusUnauthorized, "unauthenticated", ""},
-		{"error - the review cannot be reached", "ListAnalysisMessages", "down", http.StatusServiceUnavailable, "unavailable", ""},
+		{"success - the worker on an opened spec's conversation", "ListAnalysisMessages", spec("opened"), workerToken, http.StatusOK, "", identity},
+		{"success - the worker posting its reply", "ReplyAnalysisMessage", spec("opened"), workerToken, http.StatusOK, "", identity},
+		{"success - the worker reading an opened spec's analysis", "GetAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "of-opened"}, workerToken, http.StatusOK, "", identity},
+		{"success - the worker reading a run an opened spec reads", "GetResult", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusOK, "", identity},
+		{"success - the worker on UpdateAnalysis, for go/service to refuse", "UpdateAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "any"}, workerToken, http.StatusOK, "", identity},
+		{"success - a member passes through", "SendAnalysisMessage", spec("opened"), member.Access, http.StatusOK, "", "user-1"},
+		{"error - the worker on a spec with no session", "ListAnalysisMessages", spec("closed"), workerToken, http.StatusForbidden, "not_member", ""},
+		{"error - the worker on another topic", "GetAnalysisSpec", map[string]string{"topicId": "topic-2", "analysisSpecId": "opened"}, workerToken, http.StatusForbidden, "not_member", ""},
+		{"error - the worker on a run no opened spec reads", "ListResults", map[string]string{"topicId": "topic-1", "runId": "other"}, workerToken, http.StatusForbidden, "not_member", ""},
+		{"error - the worker on a route its binding does not reach", "SendAnalysisMessage", spec("opened"), workerToken, http.StatusForbidden, "not_member", ""},
+		{"error - the worker on a run write", "CreateResult", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusForbidden, "not_member", ""},
+		{"error - another service account", "ListAnalysisMessages", spec("opened"), otherToken, http.StatusUnauthorized, "unauthenticated", ""},
+		{"error - a token the review refuses", "ListAnalysisMessages", spec("opened"), forged, http.StatusUnauthorized, "unauthenticated", ""},
+		{"error - a token that is no JWT, unreviewed", "ListAnalysisMessages", spec("opened"), "opaque", http.StatusUnauthorized, "unauthenticated", ""},
+		{"error - no token", "ListAnalysisMessages", spec("opened"), "", http.StatusUnauthorized, "unauthenticated", ""},
+		{"error - the review cannot be reached", "ListAnalysisMessages", spec("opened"), down, http.StatusServiceUnavailable, "unavailable", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,6 +102,9 @@ func TestAdmission_Middleware(t *testing.T) {
 				caller, _ = auth.CallerFrom(r.Context())
 			})))
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			for k, v := range tc.path {
+				req.SetPathValue(k, v)
+			}
 			if tc.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tc.token)
 			}
@@ -79,14 +121,14 @@ func TestAdmission_Middleware(t *testing.T) {
 
 func TestSessions_ResolvesOnlyTheAdmittedToken(t *testing.T) {
 	s := Sessions{auth.NewMemorySessions()}
-	ctx := context.WithValue(t.Context(), ctxKey{}, admitted{token: "worker-token", identity: identity})
-	if got, err := s.Resolve(ctx, "worker-token"); err != nil || got != identity {
+	ctx := context.WithValue(t.Context(), ctxKey{}, admitted{token: workerToken, identity: identity})
+	if got, err := s.Resolve(ctx, workerToken); err != nil || got != identity {
 		t.Errorf("the admitted token = %q, %v, want %q", got, err, identity)
 	}
 	if _, err := s.Resolve(ctx, "another"); err == nil {
 		t.Error("a token other than the admitted one resolved")
 	}
-	if _, err := s.Resolve(t.Context(), "worker-token"); err == nil {
+	if _, err := s.Resolve(t.Context(), workerToken); err == nil {
 		t.Error("the worker's token resolved on a request Middleware did not admit")
 	}
 }
@@ -107,7 +149,7 @@ func (topics) GetMember(context.Context, string, string) (*v1.Member, error) {
 
 func TestMembers_GetMember(t *testing.T) {
 	m := Members{topics{}}
-	admittedCtx := context.WithValue(t.Context(), ctxKey{}, admitted{token: "worker-token", identity: identity})
+	admittedCtx := context.WithValue(t.Context(), ctxKey{}, admitted{token: workerToken, identity: identity})
 	cases := []struct {
 		name    string
 		ctx     context.Context

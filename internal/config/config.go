@@ -119,6 +119,9 @@ func Load(getenv func(string) string) (*Config, error) {
 		problems = append(problems, "ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "+strconv.Quote(worker)+")")
 	case (worker == "") != (audience == ""):
 		problems = append(problems, "ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all")
+	case strings.HasPrefix(audience, "https://kubernetes.default.svc"):
+		// Every pod's automounted token carries the API server's audience.
+		problems = append(problems, "ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's")
 	}
 
 	if len(problems) > 0 {

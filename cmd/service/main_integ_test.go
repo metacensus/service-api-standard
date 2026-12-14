@@ -21,6 +21,7 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -305,17 +306,21 @@ func TestServiceConfig(t *testing.T) {
 	})
 }
 
-// reviewer authenticates "worker-token" as the stats agent and refuses the rest.
+// reviewer authenticates workerToken as the stats agent and refuses the rest.
 type reviewer struct{}
 
 func (reviewer) Review(_ context.Context, token string) (string, error) {
-	if token == "worker-token" {
+	if token == workerToken {
 		return statsAgent, nil
 	}
 	return "", worker.ErrRefused
 }
 
-const statsAgent = "system:serviceaccount:staging:stats-agent"
+const (
+	statsAgent = "system:serviceaccount:staging:stats-agent"
+	// workerToken is JWT-shaped, as a projected token is.
+	workerToken = "h.worker.s"
+)
 
 // The worker bound to every spec's session reads the conversation and
 // replies, and reaches nothing its binding does not name.
@@ -350,30 +355,36 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - the worker reads the conversation and the spec", func(t *testing.T) {
 		var listed v1.AnalysisMessageList
-		call(t, ts, specPath+"/message", "worker-token", nil, http.StatusOK, &listed)
+		call(t, ts, specPath+"/message", workerToken, nil, http.StatusOK, &listed)
 		if len(listed.GetItems()) != 1 {
 			t.Errorf("listed = %v, want the member's message", &listed)
 		}
-		call(t, ts, specPath, "worker-token", nil, http.StatusOK, &v1.AnalysisSpec{})
+		call(t, ts, specPath, workerToken, nil, http.StatusOK, &v1.AnalysisSpec{})
 	})
 
 	t.Run("success - the worker's reply is the agent's", func(t *testing.T) {
 		var reply v1.AnalysisMessage
-		call(t, ts, specPath+"/reply", "worker-token", &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
+		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
 		if reply.GetSeq() != 2 || reply.GetRole() != v1.AnalysisMessage_Agent || reply.GetUserId() != "" {
 			t.Errorf("reply = %v, want seq 2 from the agent, naming no user", &reply)
 		}
 	})
 
 	t.Run("error - the worker outside its binding", func(t *testing.T) {
-		call(t, ts, specPath+"/message", "worker-token", &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
-		call(t, ts, topicPath+"/analysis-spec", "worker-token", nil, http.StatusForbidden, nil)
-		call(t, ts, topicPath+"/run", "worker-token", nil, http.StatusForbidden, nil)
-		call(t, ts, "/self", "worker-token", nil, http.StatusUnauthorized, nil)
+		var closed v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &closed)
+		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(closed.GetId())+"/message", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/run/"+url.PathEscape(store.NewID(store.RunID))+"/result", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/analysis-spec", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/run", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, "/self", workerToken, nil, http.StatusUnauthorized, nil)
 	})
 
 	t.Run("error - a token the review refuses", func(t *testing.T) {
-		call(t, ts, specPath+"/message", "forged", nil, http.StatusUnauthorized, nil)
+		call(t, ts, specPath+"/message", "h.forged.s", nil, http.StatusUnauthorized, nil)
 	})
 
 	t.Run("error - a member's reply", func(t *testing.T) {

@@ -3,9 +3,10 @@
 // audience and checked with a TokenReview, as metacensus/library-api#280's
 // Part B settles it. A verified worker carries its kind on the request
 // context, never in a string the caller sends, and reaches only the routes
-// Reads names; every other analysis or run route refuses it 403 not_member,
-// and every other route 401, as the session middleware answers any token it
-// does not hold.
+// Allowed names, for the records of a spec whose session has opened; every
+// other analysis or run route, and every other record, refuses it 403
+// not_member, and every other route that takes a session 401, as the session
+// middleware answers any token it does not hold.
 package worker
 
 import (
@@ -20,10 +21,10 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// Reads are the RPCs a worker bound to a spec's session reaches.
+// Allowed are the RPCs a worker bound to a spec's session reaches.
 // UpdateAnalysis is among them so go/service answers it not_runner, as the
 // contract does to any caller but an analysis's own worker.
-var Reads = map[string]bool{
+var Allowed = map[string]bool{
 	"GetAnalysis":          true,
 	"GetAnalysisSpec":      true,
 	"ListResults":          true,
@@ -42,7 +43,15 @@ type Reviewer interface {
 	Review(ctx context.Context, token string) (string, error)
 }
 
-// Admission admits Identity, verified by Reviewer, on the routes Reads names.
+// Scope reports whether a spec of the topic whose session has opened is the
+// spec named, the spec of the analysis named, or a spec one of whose
+// revisions reads the run named; the request names one of the three.
+type Scope interface {
+	SessionReaches(ctx context.Context, topicID, specID, analysisID, runID string) (bool, error)
+}
+
+// Admission admits Identity, verified by Reviewer, on the routes Allowed
+// names, for what Scope reaches.
 type Admission struct {
 	// Identity is the reviewed user the service binds to every spec's
 	// session: "system:serviceaccount:<namespace>:<name>".
@@ -50,6 +59,7 @@ type Admission struct {
 	Reviewer Reviewer
 	// Users are the members' sessions, which a token resolves against first.
 	Users auth.Sessions
+	Scope Scope
 }
 
 type ctxKey struct{}
@@ -72,20 +82,55 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
+			// A projected token is a JWT; a member's never is, so no member's
+			// expired token costs a review.
+			if strings.Count(token, ".") != 2 {
+				next.ServeHTTP(w, r)
+				return
+			}
 			user, err := a.Reviewer.Review(r.Context(), token)
 			switch {
 			case errors.Is(err, ErrRefused), err == nil && user != a.Identity:
 				next.ServeHTTP(w, r) // the session middleware answers 401
+				return
 			case err != nil:
-				server.WriteError(w, &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "the worker's token cannot be checked now", Err: err})
-			case !Reads[rpc]:
-				server.WriteError(w, &server.Error{Status: http.StatusForbidden, Code: "not_member", Message: "a worker's binding does not reach this route"})
+				server.WriteError(w, unavailable(err))
+				return
+			}
+			reaches, err := a.reaches(r, rpc)
+			switch {
+			case err != nil:
+				server.WriteError(w, unavailable(err))
+			case !reaches:
+				server.WriteError(w, &server.Error{Status: http.StatusForbidden, Code: "not_member", Message: "a worker's binding does not reach this"})
 			default:
 				ctx := context.WithValue(r.Context(), ctxKey{}, admitted{token: token, identity: user})
 				next.ServeHTTP(w, r.WithContext(ctx))
 			}
 		})
 	}
+}
+
+// reaches reports whether the session's worker reaches rpc's record.
+func (a *Admission) reaches(r *http.Request, rpc string) (bool, error) {
+	if !Allowed[rpc] {
+		return false, nil
+	}
+	topic := r.PathValue("topicId")
+	switch rpc {
+	case "UpdateAnalysis":
+		return true, nil
+	case "GetAnalysis":
+		return a.Scope.SessionReaches(r.Context(), topic, "", r.PathValue("analysisId"), "")
+	case "ListResults", "GetResult":
+		return a.Scope.SessionReaches(r.Context(), topic, "", "", r.PathValue("runId"))
+	default:
+		return a.Scope.SessionReaches(r.Context(), topic, r.PathValue("analysisSpecId"), "", "")
+	}
+}
+
+func unavailable(err error) *server.Error {
+	return &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "the worker's binding cannot be checked now", Err: err}
 }
 
 func admittedFrom(ctx context.Context) (admitted, bool) {

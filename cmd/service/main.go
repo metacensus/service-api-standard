@@ -139,11 +139,12 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 // api is svc's handlers, with the analysis routes go/service leaves to this
 // service served by internal/analysis. A worker, when identity is set, is
 // bound to every spec's session, verified by reviewer: it reaches the routes
-// worker.Reads names, as a member reaches them.
+// worker.Allowed names, for the specs whose session has opened, as a member
+// reaches them.
 func api(svc service.Config, identity string, reviewer worker.Reviewer) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
 	if identity != "" {
-		admit = (&worker.Admission{Identity: identity, Reviewer: reviewer, Users: svc.Sessions}).Middleware
+		admit = (&worker.Admission{Identity: identity, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
 		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
 		svc.Store = worker.Members{Store: svc.Store}
 	}

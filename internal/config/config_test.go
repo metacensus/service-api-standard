@@ -55,6 +55,11 @@ func TestLoad(t *testing.T) {
 			wantProblems: []string{"ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all"},
 		},
 		{
+			name:         "error - the cluster API server's audience",
+			override:     map[string]string{"ANALYSIS_WORKER": "system:serviceaccount:staging:stats-agent", "ANALYSIS_WORKER_AUDIENCE": "https://kubernetes.default.svc.cluster.local"},
+			wantProblems: []string{"ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's"},
+		},
+		{
 			name:         "error - an analysis worker that is not a service account",
 			override:     map[string]string{"ANALYSIS_WORKER": "user:stats", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard"},
 			wantProblems: []string{`ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "user:stats")`},
