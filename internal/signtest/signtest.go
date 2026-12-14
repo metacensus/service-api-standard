@@ -14,6 +14,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+// Participant is one signer: a key and the relying party it asserts for. KeyID
+// is the key's thumbprint, and PublicKey is the encoding a sign-up or an
+// enrollment carries. Its methods fail the test they were made in.
 type Participant struct {
 	t         *testing.T
 	rpID      string
