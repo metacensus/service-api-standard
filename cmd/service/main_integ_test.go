@@ -4,6 +4,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"net/http"
@@ -111,6 +113,38 @@ func TestServiceConfig(t *testing.T) {
 		defer mu.Unlock()
 		if len(doiPaths) != 1 {
 			t.Errorf("doi.org requests = %v, want none beyond the earlier miss: PubMed holds this work", doiPaths)
+		}
+	})
+
+	t.Run("success - a PDF uploaded to a version reads back", func(t *testing.T) {
+		var pub v1.Publication
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: work.GetDoi()}, http.StatusOK, &pub)
+		var version v1.PublicationVersion
+		call(t, ts, "/publication/"+pub.GetId()+"/version", token,
+			&v1.PublicationVersionCreateRequest{PublicationId: pub.GetId(), Stage: v1.PublicationVersion_AcceptedManuscript}, http.StatusOK, &version)
+
+		pdf := []byte("%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n")
+		sum := sha256.Sum256(pdf)
+		content := &v1.PublicationFile{PublicationVersionId: version.GetId(), Sha256: hex.EncodeToString(sum[:])}
+		interp, sig := me.Sign(content)
+		var file v1.PublicationFileSigned
+		call(t, ts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
+			PublicationVersionId: version.GetId(), Content: content, Interpretation: interp, UserSignature: sig, Bytes: pdf,
+		}, http.StatusOK, &file)
+
+		req, err := http.NewRequest(http.MethodGet, ts.URL+routes.Prefix+"/publication/"+pub.GetId()+"/file/"+file.GetId(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) || resp.Header.Get("Content-Type") != "application/pdf" {
+			t.Errorf("GET file = %d %q (%s), want the PDF back", resp.StatusCode, got, resp.Header.Get("Content-Type"))
 		}
 	})
 

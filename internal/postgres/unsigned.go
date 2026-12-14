@@ -12,7 +12,7 @@ import (
 )
 
 // Unsigned is store.Unsigned over the tables of the records no member signs;
-// today that is publications, which papers reference by foreign key.
+// publications, which papers reference by foreign key, and their versions.
 type Unsigned struct {
 	pool *pgxpool.Pool
 }
@@ -39,15 +39,59 @@ func (u *Unsigned) CreatePublication(ctx context.Context, record *v1.Publication
 		if _, err := tx.Exec(ctx, `INSERT INTO publications (id, record) VALUES ($1, $2)`, record.GetId(), doc); err != nil {
 			return err
 		}
-		for _, id := range heldIdentifiers(record) {
-			if _, err := tx.Exec(ctx, `INSERT INTO publication_identifiers (scheme, value, publication_id) VALUES ($1, $2, $3)`,
-				id.GetScheme().String(), id.GetValue(), record.GetId()); err != nil {
-				return err
-			}
-		}
-		return nil
+		return holdIdentifiers(ctx, tx, "publication_id", record.GetId(), heldIdentifiers(record))
 	})
 	return fail(op, err)
+}
+
+// holdIdentifiers records ids as held by one holder, named by its column in
+// publication_identifiers.
+func holdIdentifiers(ctx context.Context, tx pgx.Tx, column, holder string, ids []*v1.Identifier) error {
+	for _, id := range ids {
+		if _, err := tx.Exec(ctx, `INSERT INTO publication_identifiers (scheme, value, `+column+`) VALUES ($1, $2, $3)`,
+			id.GetScheme().String(), id.GetValue(), holder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (u *Unsigned) CreatePublicationVersion(ctx context.Context, record *v1.PublicationVersion) error {
+	const op = "CreatePublicationVersion"
+	if _, err := store.ParseID(store.PublicationVersionID, record.GetId()); err != nil {
+		return err
+	}
+	if err := validateVersion(record); err != nil {
+		return err
+	}
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	return fail(op, pgx.BeginFunc(ctx, u.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO publication_versions (id, publication_id, stage, published, record) VALUES ($1, $2, $3, $4, $5)`,
+			record.GetId(), record.GetPublicationId(), record.GetStage().String(), record.GetPublished(), doc); err != nil {
+			return err
+		}
+		return holdIdentifiers(ctx, tx, "version_id", record.GetId(), dedupe(record.GetIdentifiers()))
+	}))
+}
+
+func (u *Unsigned) GetPublicationVersion(ctx context.Context, id string) (*v1.PublicationVersion, error) {
+	return one(ctx, u.pool, "GetPublicationVersion", &v1.PublicationVersion{}, `SELECT record FROM publication_versions WHERE id = $1`, id)
+}
+
+func (u *Unsigned) ListPublicationVersions(ctx context.Context, publicationID string) ([]*v1.PublicationVersion, error) {
+	const op = "ListPublicationVersions"
+	var exists bool
+	if err := u.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM publications WHERE id = $1)`, publicationID).Scan(&exists); err != nil {
+		return nil, fail(op, err)
+	}
+	if !exists {
+		return nil, store.NotFound
+	}
+	return many(ctx, u.pool, op, func() *v1.PublicationVersion { return &v1.PublicationVersion{} },
+		`SELECT record FROM publication_versions WHERE publication_id = $1 ORDER BY id`, publicationID)
 }
 
 // heldIdentifiers is the union of the record's identifiers and the ids its doi
@@ -60,8 +104,13 @@ func heldIdentifiers(p *v1.Publication) []*v1.Identifier {
 	if pmid := p.GetPmid(); pmid != "" {
 		all = append(all, &v1.Identifier{Scheme: v1.Identifier_Pmid, Value: pmid})
 	}
+	return dedupe(all)
+}
+
+// dedupe drops each identifier already seen, by scheme and value.
+func dedupe(all []*v1.Identifier) []*v1.Identifier {
 	seen := map[string]bool{}
-	return slices.DeleteFunc(all, func(id *v1.Identifier) bool {
+	return slices.DeleteFunc(slices.Clone(all), func(id *v1.Identifier) bool {
 		key := id.GetScheme().String() + "\x00" + id.GetValue()
 		dup := seen[key]
 		seen[key] = true
