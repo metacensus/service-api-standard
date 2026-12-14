@@ -8,13 +8,13 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 
-	"github.com/metacensus/service-api-standard/internal/analysis"
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 )
 
-// conversation is a spec held in a fresh store, at revision 1 in sandbox.
-type conversation struct {
+// chat is a spec held in a fresh store, at revision 1 in sandbox.
+type chat struct {
 	t        *testing.T
 	as       *postgres.Analyses
 	topicID  string
@@ -22,25 +22,25 @@ type conversation struct {
 	revision uint32
 }
 
-func newConversation(t *testing.T, sandbox v1.AnalysisSandbox_Kind) *conversation {
+func newConversation(t *testing.T, sandbox v1.AnalysisSandbox_Kind) *chat {
 	t.Helper()
-	c := &conversation{t: t, as: postgres.NewAnalyses(pgtest.Shared(t)), topicID: store.NewID(store.TopicID), specID: store.NewID(store.AnalysisSpecID), revision: 1}
+	c := &chat{t: t, as: postgres.NewAnalyses(pgtest.Shared(t)), topicID: store.NewID(store.TopicID), specID: store.NewID(store.AnalysisSpecID), revision: 1}
 	if err := c.as.CreateAnalysisSpec(t.Context(), &v1.AnalysisSpec{Id: c.specID, TopicId: c.topicID, Revision: 1, Sandbox: sandbox}); err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func (c *conversation) message(role v1.AnalysisMessage_Role, text string) *v1.AnalysisMessage {
+func (c *chat) message(role v1.AnalysisMessage_Role, text string) *v1.AnalysisMessage {
 	return &v1.AnalysisMessage{TopicId: c.topicID, AnalysisSpecId: c.specID, Role: role, Text: text}
 }
 
-func (c *conversation) send(text string) (*v1.AnalysisMessage, error) {
+func (c *chat) send(text string) (*v1.AnalysisMessage, error) {
 	m := c.message(v1.AnalysisMessage_Member, text)
 	return m, c.as.SendAnalysisMessage(c.t.Context(), m)
 }
 
-func (c *conversation) revise(sandbox v1.AnalysisSandbox_Kind) error {
+func (c *chat) revise(sandbox v1.AnalysisSandbox_Kind) error {
 	err := c.as.UpdateAnalysisSpec(c.t.Context(), &v1.AnalysisSpec{Id: c.specID, TopicId: c.topicID, Revision: c.revision + 1, Sandbox: sandbox})
 	if err == nil {
 		c.revision++
@@ -48,7 +48,7 @@ func (c *conversation) revise(sandbox v1.AnalysisSandbox_Kind) error {
 	return err
 }
 
-func (c *conversation) list(after uint32) []*v1.AnalysisMessage {
+func (c *chat) list(after uint32) []*v1.AnalysisMessage {
 	c.t.Helper()
 	got, err := c.as.ListAnalysisMessages(c.t.Context(), c.topicID, c.specID, after)
 	if err != nil {
@@ -84,7 +84,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 
 	t.Run("error - the first message without a sandbox is refused and opens nothing", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_Unspecified)
-		if _, err := c.send("hello"); store.KindOf(err) != analysis.SandboxRequired {
+		if _, err := c.send("hello"); store.KindOf(err) != conversation.SandboxRequired {
 			t.Fatalf("send = %v, want SandboxRequired", err)
 		}
 		if err := c.revise(v1.AnalysisSandbox_StatsR); err != nil {
@@ -138,8 +138,8 @@ func TestAnalyses_Conversation(t *testing.T) {
 			want    store.Kind
 		}{
 			{"a base other than the latest", 2, v1.AnalysisSandbox_StatsPython, store.StaleRevision},
-			{"another sandbox", 1, v1.AnalysisSandbox_StatsR, analysis.SandboxChanged},
-			{"no sandbox", 1, v1.AnalysisSandbox_Unspecified, analysis.SandboxChanged},
+			{"another sandbox", 1, v1.AnalysisSandbox_StatsR, conversation.SandboxChanged},
+			{"no sandbox", 1, v1.AnalysisSandbox_Unspecified, conversation.SandboxChanged},
 			{"the latest, in the session's sandbox", 1, v1.AnalysisSandbox_StatsPython, ""},
 		}
 		for _, tc := range cases {
@@ -158,7 +158,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, sb := range []v1.AnalysisSandbox_Kind{v1.AnalysisSandbox_StatsR, v1.AnalysisSandbox_Unspecified} {
-			if err := c.revise(sb); store.KindOf(err) != analysis.SandboxChanged {
+			if err := c.revise(sb); store.KindOf(err) != conversation.SandboxChanged {
 				t.Errorf("revise to %s = %v, want SandboxChanged", sb, err)
 			}
 		}

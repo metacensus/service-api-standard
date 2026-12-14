@@ -1,7 +1,8 @@
 // Package analysis serves the AnalysisRoutes go/service leaves unimplemented,
 // a spec's conversation with its agent, and holds UpdateAnalysisSpec to the
 // spec's session. go/service serves the rest of AnalysisRoutes; Mount puts
-// the two together.
+// the two together. It goes once go/service serves the conversation itself
+// (metacensus/library-api#325).
 package analysis
 
 import (
@@ -17,61 +18,23 @@ import (
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 )
-
-// The session's refusals, which store.Kind does not name.
-const (
-	// SandboxRequired: the spec's first message, and its latest revision names
-	// no sandbox to open the session in.
-	SandboxRequired store.Kind = "sandbox_required"
-	// SandboxChanged: a revision or a proposal names a sandbox other than the
-	// one the spec's session opened in.
-	SandboxChanged store.Kind = "sandbox_changed"
-)
-
-// Store is store.Analyses and a spec's conversation. Every message is minted
-// above it but its seq; the caller's membership and the message's content are
-// checked above it too.
-type Store interface {
-	store.Analyses
-
-	// SendAnalysisMessage stores a member's message as the spec's next,
-	// setting its seq. The first opens the spec's session in its latest
-	// revision's sandbox.
-	//
-	// NotFound if the topic holds no such spec. SandboxRequired if it opens
-	// the session and that sandbox is Unspecified.
-	SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error
-
-	// ReplyAnalysisMessage stores the agent's reply as the spec's next
-	// message, setting its seq.
-	//
-	// NotFound if the topic holds no such spec. NotRunner if the spec has no
-	// session. Then, for a proposal, StaleRevision if its base_revision is not
-	// the spec's latest, and SandboxChanged if its sandbox is not the
-	// session's.
-	ReplyAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error
-
-	// ListAnalysisMessages returns the spec's messages whose seq is greater
-	// than after, in seq order. NotFound if the topic holds no such spec.
-	ListAnalysisMessages(ctx context.Context, topicID, specID string, after uint32) ([]*v1.AnalysisMessage, error)
-
-	// HoldsCell reports whether the topic's run holds cell.
-	HoldsCell(ctx context.Context, topicID, runID string, cell *v1.AnalysisCell) (bool, error)
-}
 
 // Config is what Routes needs.
 type Config struct {
 	// Store holds topics and their members.
 	Store store.Store
 	// Analyses holds specs and their conversations.
-	Analyses Store
+	Analyses conversation.Store
 	// Handlers serves UpdateAnalysisSpec beneath the session's check.
 	Handlers *service.Handlers
 	// Now mints recorded; defaults to time.Now.
 	Now func() time.Time
 	// Worker is the caller the service binds to every spec's session, the one
-	// ReplyAnalysisMessage admits; empty binds none.
+	// ReplyAnalysisMessage admits; empty binds none. One identity serves every
+	// session, as one stats agent deployment does.
 	Worker string
 }
 
@@ -171,7 +134,7 @@ func (r *Routes) ListAnalysisMessages(ctx context.Context, req *v1.AnalysisMessa
 func (r *Routes) UpdateAnalysisSpec(ctx context.Context, req *v1.AnalysisSpecUpdateRequest) (*v1.AnalysisSpec, error) {
 	spec, err := r.cfg.Handlers.UpdateAnalysisSpec(ctx, req)
 	var e *server.Error
-	if errors.As(err, &e) && store.KindOf(e.Err) == SandboxChanged {
+	if errors.As(err, &e) && store.KindOf(e.Err) == conversation.SandboxChanged {
 		return nil, mapErr(e.Err)
 	}
 	return spec, err
@@ -197,7 +160,8 @@ func checkMessage(text string, about *v1.AnalysisMessage_About) *server.Error {
 // heldAbout refuses an about naming what the spec does not hold: 404 for an
 // unknown spec or analysis, 422 for a cell its latest revision's run does not
 // hold, another spec's analysis, or a ref that analysis's receipt does not
-// hold.
+// hold. It reads before the store's write: a revision landing between the two
+// leaves a cell checked against the run the message was written about.
 func (r *Routes) heldAbout(ctx context.Context, topicID, specID string, about *v1.AnalysisMessage_About) *server.Error {
 	spec, err := r.cfg.Analyses.GetAnalysisSpec(ctx, topicID, specID, 0)
 	if err != nil {
@@ -289,9 +253,9 @@ func mapErr(err error) *server.Error {
 		return e(http.StatusConflict, "stale_revision", "the revision is not the record's latest")
 	case store.NotRunner:
 		return e(http.StatusForbidden, "not_runner", "the caller is not the worker bound to the write")
-	case SandboxRequired:
+	case conversation.SandboxRequired:
 		return e(http.StatusConflict, "sandbox_required", "the spec's latest revision names no sandbox")
-	case SandboxChanged:
+	case conversation.SandboxChanged:
 		return e(http.StatusConflict, "sandbox_changed", "the sandbox is not the one the spec's session opened in")
 	default:
 		return e(http.StatusInternalServerError, "internal", "internal error")

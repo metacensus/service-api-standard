@@ -9,10 +9,10 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 
-	"github.com/metacensus/service-api-standard/internal/analysis"
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 )
 
-var _ analysis.Store = (*Analyses)(nil)
+var _ conversation.Store = (*Analyses)(nil)
 
 func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {
 	const op = "SendAnalysisMessage"
@@ -38,7 +38,7 @@ func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisM
 			return err
 		}
 		if spec.GetSandbox() == v1.AnalysisSandbox_Unspecified {
-			return analysis.SandboxRequired
+			return conversation.SandboxRequired
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO analysis_sessions (spec_id, sandbox) VALUES ($1, $2)`,
 			record.GetAnalysisSpecId(), int32(spec.GetSandbox())); err != nil {
@@ -67,7 +67,7 @@ func (a *Analyses) ReplyAnalysisMessage(ctx context.Context, record *v1.Analysis
 			case p.GetBaseRevision() != latest:
 				return store.StaleRevision
 			case p.GetSandbox() != sandbox:
-				return analysis.SandboxChanged
+				return conversation.SandboxChanged
 			}
 		}
 		return appendMessage(ctx, tx, record)

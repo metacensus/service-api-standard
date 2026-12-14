@@ -275,6 +275,7 @@ func TestServiceConfig(t *testing.T) {
 			t.Errorf("listed after 1 = %v, want none", &listed)
 		}
 
+		call(t, ts, specPath+"/message", "", nil, http.StatusUnauthorized, nil)
 		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "posing as the agent"}, http.StatusForbidden, nil)
 		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: " "}, http.StatusBadRequest, nil)
 		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: specID, ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsR, Selection: &v1.AnalysisSelection{

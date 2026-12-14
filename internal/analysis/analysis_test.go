@@ -10,6 +10,8 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/store"
+
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 )
 
 const (
@@ -39,7 +41,7 @@ func (fakeStore) GetMember(_ context.Context, _, userID string) (*v1.Member, err
 // fakeAnalyses holds one spec, whose run holds one cell, and two analyses:
 // "mine" of the spec, receipt holding "s1/estimate", and "theirs" of another.
 type fakeAnalyses struct {
-	Store
+	conversation.Store
 	sent []*v1.AnalysisMessage
 }
 
@@ -191,8 +193,8 @@ func TestMapErr(t *testing.T) {
 		status int
 		code   string
 	}{
-		{SandboxRequired, http.StatusConflict, "sandbox_required"},
-		{SandboxChanged, http.StatusConflict, "sandbox_changed"},
+		{conversation.SandboxRequired, http.StatusConflict, "sandbox_required"},
+		{conversation.SandboxChanged, http.StatusConflict, "sandbox_changed"},
 		{store.StaleRevision, http.StatusConflict, "stale_revision"},
 		{store.NotRunner, http.StatusForbidden, "not_runner"},
 		{store.NotFound, http.StatusNotFound, "not_found"},
