@@ -79,7 +79,7 @@ func TestServiceConfig(t *testing.T) {
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg, "", nil), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, "", nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -327,7 +327,7 @@ const (
 func TestWorkerAdmission(t *testing.T) {
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, reviewer{}), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, reviewer{}, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)

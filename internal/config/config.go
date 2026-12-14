@@ -38,6 +38,12 @@ type Config struct {
 	// AnalysisWorkerAudience is the audience the worker's projected token is
 	// minted for; set exactly when AnalysisWorker is.
 	AnalysisWorkerAudience string
+	// TemporalAddress, TemporalNamespace and StatsTaskQueue name where a
+	// spec's agent session runs, in plaintext; all set or none, and none
+	// starts no session.
+	TemporalAddress   string
+	TemporalNamespace string
+	StatsTaskQueue    string
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -124,10 +130,15 @@ func Load(getenv func(string) string) (*Config, error) {
 		problems = append(problems, "ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's")
 	}
 
+	temporal := []string{strings.TrimSpace(getenv("TEMPORAL_ADDRESS")), strings.TrimSpace(getenv("TEMPORAL_NAMESPACE")), strings.TrimSpace(getenv("STATS_TASK_QUEUE"))}
+	if set := len(slices.DeleteFunc(slices.Clone(temporal), func(v string) bool { return v == "" })); set != 0 && set != len(temporal) {
+		problems = append(problems, "TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all")
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 // serviceAccount is a Kubernetes service account's username: a namespace and
