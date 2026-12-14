@@ -1,14 +1,7 @@
--- A spec's revisions and their confirmations, and analyses, each stored whole.
--- Specs and analyses are keyed by their id, a revision and its confirmation by
--- (spec_id, revision); specs and analyses carry topic_id without a foreign key
--- to topics: the service checks the topic above the seam, and store.Analyses
--- holds them for any topic it is given. Rows carry seq so a list returns them
--- in creation order.
---
--- A revision is bigint so every uint32 the contract carries fits.
---
--- analysis_specs holds a spec's latest revision, the row a write to the spec
--- locks.
+-- topic_id carries no foreign key to topics: the service checks the topic
+-- above the seam, and store.Analyses holds a record for any topic it is given.
+-- Rows carry seq so a list returns them in creation order. A revision is
+-- bigint so every uint32 the contract carries fits.
 CREATE TABLE analysis_specs (
     seq      bigint  GENERATED ALWAYS AS IDENTITY,
     id       text    PRIMARY KEY,

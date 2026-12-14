@@ -12,11 +12,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Analyses is store.Analyses over Postgres. A write to a spec or its
-// confirmation locks the spec's analysis_specs row, and UpdateAnalysis the
-// analysis's row, so each check against stored state and its write are one
-// step. CreateAnalysis holds by its keys alone: no revision or confirmation is
-// ever removed.
+// Analyses is store.Analyses over Postgres. CreateAnalysis takes no lock: its
+// foreign keys hold, and no revision or confirmation is ever removed.
 type Analyses struct {
 	pool *pgxpool.Pool
 }
@@ -34,7 +31,7 @@ func (a *Analyses) CreateAnalysisSpec(ctx context.Context, record *v1.AnalysisSp
 	if record.GetRevision() != 1 {
 		return store.InvalidContent
 	}
-	doc, err := specDoc(record)
+	doc, err := revisionDoc(record)
 	if err != nil {
 		return fail(op, err)
 	}
@@ -49,7 +46,7 @@ func (a *Analyses) CreateAnalysisSpec(ctx context.Context, record *v1.AnalysisSp
 
 func (a *Analyses) UpdateAnalysisSpec(ctx context.Context, record *v1.AnalysisSpec) error {
 	const op = "UpdateAnalysisSpec"
-	doc, err := specDoc(record)
+	doc, err := revisionDoc(record)
 	if err != nil {
 		return fail(op, err)
 	}
@@ -70,8 +67,7 @@ func (a *Analyses) UpdateAnalysisSpec(ctx context.Context, record *v1.AnalysisSp
 }
 
 func (a *Analyses) GetAnalysisSpec(ctx context.Context, topicID, specID string, revision uint32) (*v1.AnalysisSpec, error) {
-	out, err := specsOf(ctx, a.pool, "GetAnalysisSpec", `WHERE s.topic_id = $1 AND s.id = $2`,
-		`CASE WHEN $3::bigint = 0 THEN s.latest ELSE $3::bigint END`, topicID, specID, revision)
+	out, err := specsOf(ctx, a.pool, "GetAnalysisSpec", topicID, specID, revision)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +78,7 @@ func (a *Analyses) GetAnalysisSpec(ctx context.Context, topicID, specID string, 
 }
 
 func (a *Analyses) ListAnalysisSpecs(ctx context.Context, topicID string) ([]*v1.AnalysisSpec, error) {
-	return specsOf(ctx, a.pool, "ListAnalysisSpecs", `WHERE s.topic_id = $1`, `s.latest`, topicID)
+	return specsOf(ctx, a.pool, "ListAnalysisSpecs", topicID, "", 0)
 }
 
 func (a *Analyses) SetAnalysisConfirmation(ctx context.Context, record *v1.AnalysisConfirmation) error {
@@ -175,16 +171,15 @@ func (a *Analyses) UpdateAnalysis(ctx context.Context, callerID string, record *
 	}))
 }
 
-// specDoc is record as a revision row holds it: without its confirmation,
-// which the confirmations table holds.
-func specDoc(record *v1.AnalysisSpec) ([]byte, error) {
+// revisionDoc is record without its confirmation, which
+// analysis_confirmations holds.
+func revisionDoc(record *v1.AnalysisSpec) ([]byte, error) {
 	stored := proto.Clone(record).(*v1.AnalysisSpec)
 	stored.Confirmation = nil
 	return contract.Marshal(stored)
 }
 
-// lockSpec locks a topic's spec and returns its latest revision, or
-// store.NotFound.
+// lockSpec returns the latest revision of the spec it locks.
 func lockSpec(ctx context.Context, tx pgx.Tx, topicID, specID string) (uint32, error) {
 	var latest uint32
 	err := tx.QueryRow(ctx, `SELECT latest FROM analysis_specs WHERE topic_id = $1 AND id = $2 FOR UPDATE`, topicID, specID).Scan(&latest)
@@ -194,28 +189,29 @@ func lockSpec(ctx context.Context, tx pgx.Tx, topicID, specID string) (uint32, e
 	return latest, err
 }
 
-// specsOf returns the specs where selects, each at the revision revision
-// computes, with that revision's confirmation, in creation order.
-func specsOf(ctx context.Context, db queryer, op, where, revision string, args ...any) ([]*v1.AnalysisSpec, error) {
+// specsOf returns a topic's specs, or its one spec when specID is set, each
+// at revision or at its latest when revision is 0, in creation order.
+func specsOf(ctx context.Context, db queryer, op, topicID, specID string, revision uint32) ([]*v1.AnalysisSpec, error) {
 	rows, err := db.Query(ctx, `SELECT r.record, c.record FROM analysis_specs s
-		JOIN analysis_spec_revisions r ON r.spec_id = s.id AND r.revision = `+revision+`
+		JOIN analysis_spec_revisions r ON r.spec_id = s.id
+			AND r.revision = CASE WHEN $3::bigint = 0 THEN s.latest ELSE $3::bigint END
 		LEFT JOIN analysis_confirmations c ON c.spec_id = r.spec_id AND c.revision = r.revision
-		`+where+` ORDER BY s.seq`, args...)
+		WHERE s.topic_id = $1 AND ($2 = '' OR s.id = $2) ORDER BY s.seq`, topicID, specID, revision)
 	if err != nil {
 		return nil, fail(op, err)
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*v1.AnalysisSpec, error) {
-		var specDoc, confirmationDoc []byte
-		if err := row.Scan(&specDoc, &confirmationDoc); err != nil {
+		var specJSON, confirmationJSON []byte
+		if err := row.Scan(&specJSON, &confirmationJSON); err != nil {
 			return nil, err
 		}
 		spec := &v1.AnalysisSpec{}
-		if err := decode(specDoc, spec); err != nil {
+		if err := decode(specJSON, spec); err != nil {
 			return nil, err
 		}
-		if confirmationDoc != nil {
+		if confirmationJSON != nil {
 			spec.Confirmation = &v1.AnalysisConfirmation{}
-			if err := decode(confirmationDoc, spec.Confirmation); err != nil {
+			if err := decode(confirmationJSON, spec.Confirmation); err != nil {
 				return nil, err
 			}
 		}
