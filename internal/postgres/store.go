@@ -152,6 +152,9 @@ func (s *Store) CreateProp(ctx context.Context, callerID string, record *v1.Prop
 		if err := validateTarget(ctx, tx, record); err != nil {
 			return err
 		}
+		if err := validateSubject(ctx, tx, record); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO props (topic_id, id, record) VALUES ($1, $2, $3)`,
 			record.GetContent().GetTopicId(), record.GetId(), doc)
 		return err

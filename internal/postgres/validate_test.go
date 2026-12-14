@@ -76,3 +76,30 @@ func TestValidatePublication_Publication(t *testing.T) {
 		})
 	}
 }
+
+func TestSubjectPaper_Prop(t *testing.T) {
+	subject := &v1.PropSubject{PaperId: "p1"}
+	tests := []struct {
+		name    string
+		prop    *v1.Prop
+		want    string
+		wantErr error
+	}{
+		{"success - screen names a paper", &v1.Prop{Type: v1.Prop_PaperScreen, Subject: subject}, "p1", nil},
+		{"success - eligible names a paper", &v1.Prop{Type: v1.Prop_PaperEligible, Subject: subject}, "p1", nil},
+		{"success - extraction complete names a paper", &v1.Prop{Type: v1.Prop_PaperExtractionComplete, Subject: subject}, "p1", nil},
+		{"success - include in meta-analysis names a paper", &v1.Prop{Type: v1.Prop_PaperIncludeMetaAnalysis, Subject: subject}, "p1", nil},
+		{"success - statement names none", &v1.Prop{Type: v1.Prop_Statement}, "", nil},
+		{"error - paper type with no subject", &v1.Prop{Type: v1.Prop_PaperScreen}, "", store.InvalidContent},
+		{"error - paper type with an empty paper id", &v1.Prop{Type: v1.Prop_PaperScreen, Subject: &v1.PropSubject{}}, "", store.InvalidContent},
+		{"error - other type with a subject", &v1.Prop{Type: v1.Prop_Statement, Subject: subject}, "", store.InvalidContent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := subjectPaper(tt.prop)
+			if got != tt.want || err != tt.wantErr {
+				t.Errorf("subjectPaper = %q, %v, want %q, %v", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
