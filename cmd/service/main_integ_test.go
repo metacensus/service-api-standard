@@ -19,7 +19,6 @@ import (
 	contract "github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
-	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
@@ -77,7 +76,7 @@ func TestServiceConfig(t *testing.T) {
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, service.New(cfg), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -239,6 +238,52 @@ func TestServiceConfig(t *testing.T) {
 		call(t, ts, topicPath+"/analysis", token, &v1.AnalysisCreateRequest{
 			TopicId: held.GetId(), AnalysisSpecId: created.GetId(), SpecRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython,
 		}, http.StatusServiceUnavailable, nil)
+	})
+
+	t.Run("success - a member's message is stored and listed with no worker deployed", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		topicPath := "/topic/" + url.PathEscape(held.GetId())
+		in := func(field string) *v1.AnalysisFilter {
+			return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+		}
+		spec := func(sandbox v1.AnalysisSandbox_Kind) string {
+			var created v1.AnalysisSpec
+			call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: sandbox, Selection: &v1.AnalysisSelection{
+				Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+			}}, http.StatusOK, &created)
+			return created.GetId()
+		}
+		specID := spec(v1.AnalysisSandbox_StatsPython)
+		specPath := topicPath + "/analysis-spec/" + url.PathEscape(specID)
+
+		var sent v1.AnalysisMessage
+		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "why these studies?"}, http.StatusOK, &sent)
+		var self v1.UserSigned
+		call(t, ts, "/self", token, nil, http.StatusOK, &self)
+		if sent.GetSeq() != 1 || sent.GetRole() != v1.AnalysisMessage_Member || sent.GetUserId() != self.GetId() {
+			t.Errorf("sent = %v, want seq 1 from the member %s", &sent, self.GetId())
+		}
+		var listed v1.AnalysisMessageList
+		call(t, ts, specPath+"/message", token, nil, http.StatusOK, &listed)
+		if len(listed.GetItems()) != 1 || !proto.Equal(listed.GetItems()[0], &sent) {
+			t.Errorf("listed = %v, want the sent message alone", &listed)
+		}
+		call(t, ts, specPath+"/message?after=1", token, nil, http.StatusOK, &listed)
+		if len(listed.GetItems()) != 0 {
+			t.Errorf("listed after 1 = %v, want none", &listed)
+		}
+
+		call(t, ts, specPath+"/message", "", nil, http.StatusUnauthorized, nil)
+		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "posing as the agent"}, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: " "}, http.StatusBadRequest, nil)
+		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: specID, ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsR, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusConflict, nil)
+
+		bare := spec(v1.AnalysisSandbox_Unspecified)
+		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(bare)+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: bare, Text: "hello"}, http.StatusConflict, nil)
 	})
 
 	t.Run("success - a review route is served behind a session", func(t *testing.T) {

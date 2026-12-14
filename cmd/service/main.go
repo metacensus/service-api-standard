@@ -12,12 +12,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/doi"
 	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
 	"golang.org/x/time/rate"
 
+	"github.com/metacensus/service-api-standard/internal/analysis"
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
@@ -66,8 +69,7 @@ func run(logger *slog.Logger) int {
 			return 1
 		}
 	}
-	handlers := service.New(svc)
-	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
+	if err := server.New(cfg.Port, api(svc), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -107,6 +109,9 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
 	return service.Config{
+		// Built here rather than defaulted by service.New, so the analysis
+		// routes mounted beside go/service's resolve the same sessions.
+		Sessions:  auth.NewMemorySessions(),
 		Store:     postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
 		Unsigned:  postgres.NewUnsigned(pool),
 		Bytes:     postgres.NewBytes(pool),
@@ -120,6 +125,22 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 			Disabled:         cfg.RateLimitDisabled,
 			TrustedProxyHops: cfg.TrustedProxyHops,
 		},
+	}
+}
+
+// api is svc's handlers, with the analysis routes go/service leaves to this
+// service served by internal/analysis.
+func api(svc service.Config) analysis.Mount {
+	handlers := service.New(svc)
+	return analysis.Mount{
+		Handlers: handlers,
+		Sessions: svc.Sessions,
+		Routes: analysis.New(analysis.Config{
+			Store:    svc.Store,
+			Analyses: svc.Analyses.(conversation.Store),
+			Handlers: handlers,
+			Now:      svc.Now,
+		}),
 	}
 }
 

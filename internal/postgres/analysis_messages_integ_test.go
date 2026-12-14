@@ -1,0 +1,202 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"testing"
+
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/store"
+
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
+	"github.com/metacensus/service-api-standard/internal/postgres"
+	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+)
+
+// chat is a spec held in a fresh store, at revision 1 in sandbox.
+type chat struct {
+	t        *testing.T
+	as       *postgres.Analyses
+	topicID  string
+	specID   string
+	revision uint32
+}
+
+func newConversation(t *testing.T, sandbox v1.AnalysisSandbox_Kind) *chat {
+	t.Helper()
+	c := &chat{t: t, as: postgres.NewAnalyses(pgtest.Shared(t)), topicID: store.NewID(store.TopicID), specID: store.NewID(store.AnalysisSpecID), revision: 1}
+	if err := c.as.CreateAnalysisSpec(t.Context(), &v1.AnalysisSpec{Id: c.specID, TopicId: c.topicID, Revision: 1, Sandbox: sandbox}); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (c *chat) message(role v1.AnalysisMessage_Role, text string) *v1.AnalysisMessage {
+	return &v1.AnalysisMessage{TopicId: c.topicID, AnalysisSpecId: c.specID, Role: role, Text: text}
+}
+
+func (c *chat) send(text string) (*v1.AnalysisMessage, error) {
+	m := c.message(v1.AnalysisMessage_Member, text)
+	return m, c.as.SendAnalysisMessage(c.t.Context(), m)
+}
+
+func (c *chat) revise(sandbox v1.AnalysisSandbox_Kind) error {
+	err := c.as.UpdateAnalysisSpec(c.t.Context(), &v1.AnalysisSpec{Id: c.specID, TopicId: c.topicID, Revision: c.revision + 1, Sandbox: sandbox})
+	if err == nil {
+		c.revision++
+	}
+	return err
+}
+
+func (c *chat) list(after uint32) []*v1.AnalysisMessage {
+	c.t.Helper()
+	got, err := c.as.ListAnalysisMessages(c.t.Context(), c.topicID, c.specID, after)
+	if err != nil {
+		c.t.Fatalf("ListAnalysisMessages: %v", err)
+	}
+	return got
+}
+
+func TestAnalyses_Conversation(t *testing.T) {
+	t.Run("success - each message takes the next seq and lists after the one asked", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		if got := c.list(0); len(got) != 0 {
+			t.Fatalf("a spec with no session lists %v, want none", got)
+		}
+		first, err := c.send("why two studies?")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := c.message(v1.AnalysisMessage_Agent, "the third is a duplicate")
+		if err := c.as.ReplyAnalysisMessage(t.Context(), reply); err != nil {
+			t.Fatal(err)
+		}
+		if first.GetSeq() != 1 || reply.GetSeq() != 2 {
+			t.Errorf("seqs = %d, %d, want 1, 2", first.GetSeq(), reply.GetSeq())
+		}
+		if got := c.list(0); len(got) != 2 || got[0].GetText() != first.GetText() || got[1].GetSeq() != 2 {
+			t.Errorf("list(0) = %v, want both in seq order", got)
+		}
+		if got := c.list(1); len(got) != 1 || got[0].GetRole() != v1.AnalysisMessage_Agent {
+			t.Errorf("list(1) = %v, want the reply alone", got)
+		}
+	})
+
+	t.Run("error - the first message without a sandbox is refused and opens nothing", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_Unspecified)
+		if _, err := c.send("hello"); store.KindOf(err) != conversation.SandboxRequired {
+			t.Fatalf("send = %v, want SandboxRequired", err)
+		}
+		if err := c.revise(v1.AnalysisSandbox_StatsR); err != nil {
+			t.Fatalf("a revision naming a sandbox, with no session open = %v, want accepted", err)
+		}
+		if m, err := c.send("hello"); err != nil || m.GetSeq() != 1 {
+			t.Errorf("send after naming a sandbox = %v, %v, want seq 1", m, err)
+		}
+	})
+
+	t.Run("error - an unknown spec", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		c.specID = store.NewID(store.AnalysisSpecID)
+		if _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
+			t.Errorf("send = %v, want NotFound", err)
+		}
+		if _, err := c.as.ListAnalysisMessages(t.Context(), c.topicID, c.specID, 0); store.KindOf(err) != store.NotFound {
+			t.Errorf("list = %v, want NotFound", err)
+		}
+	})
+
+	t.Run("error - another topic's spec", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		c.topicID = store.NewID(store.TopicID)
+		if _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
+			t.Errorf("send = %v, want NotFound", err)
+		}
+	})
+
+	t.Run("error - a reply before the session opens has no bound worker", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		if err := c.as.ReplyAnalysisMessage(t.Context(), c.message(v1.AnalysisMessage_Agent, "hi")); store.KindOf(err) != store.NotRunner {
+			t.Errorf("reply = %v, want NotRunner", err)
+		}
+	})
+
+	t.Run("error - a proposal is held to the spec's latest revision and the session's sandbox", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		if _, err := c.send("hello"); err != nil {
+			t.Fatal(err)
+		}
+		propose := func(base uint32, sandbox v1.AnalysisSandbox_Kind) error {
+			m := c.message(v1.AnalysisMessage_Agent, "try this")
+			m.Proposal = &v1.AnalysisMessage_Proposal{BaseRevision: base, Sandbox: sandbox}
+			return c.as.ReplyAnalysisMessage(t.Context(), m)
+		}
+		cases := []struct {
+			name    string
+			base    uint32
+			sandbox v1.AnalysisSandbox_Kind
+			want    store.Kind
+		}{
+			{"a base other than the latest", 2, v1.AnalysisSandbox_StatsPython, store.StaleRevision},
+			{"another sandbox", 1, v1.AnalysisSandbox_StatsR, conversation.SandboxChanged},
+			{"no sandbox", 1, v1.AnalysisSandbox_Unspecified, conversation.SandboxChanged},
+			{"the latest, in the session's sandbox", 1, v1.AnalysisSandbox_StatsPython, ""},
+		}
+		for _, tc := range cases {
+			if err := propose(tc.base, tc.sandbox); store.KindOf(err) != tc.want || (tc.want == "" && err != nil) {
+				t.Errorf("%s: reply = %v, want %q", tc.name, err, tc.want)
+			}
+		}
+		if got := c.list(0); len(got) != 2 {
+			t.Errorf("list = %v, want the message and the one accepted proposal: a refusal stores nothing", got)
+		}
+	})
+
+	t.Run("error - once a session opens, a revision keeps its sandbox", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		if _, err := c.send("hello"); err != nil {
+			t.Fatal(err)
+		}
+		for _, sb := range []v1.AnalysisSandbox_Kind{v1.AnalysisSandbox_StatsR, v1.AnalysisSandbox_Unspecified} {
+			if err := c.revise(sb); store.KindOf(err) != conversation.SandboxChanged {
+				t.Errorf("revise to %s = %v, want SandboxChanged", sb, err)
+			}
+		}
+		if err := c.revise(v1.AnalysisSandbox_StatsPython); err != nil {
+			t.Errorf("revise in the session's sandbox = %v, want accepted", err)
+		}
+	})
+}
+
+func TestAnalyses_HoldsCell(t *testing.T) {
+	ctx := t.Context()
+	pool := pgtest.Shared(t)
+	runs, as := postgres.NewRuns(pool), postgres.NewAnalyses(pool)
+	runID, topicID := store.NewID(store.RunID), store.NewID(store.TopicID)
+	if err := runs.CreateRun(ctx, &v1.Run{Id: runID, TopicId: topicID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.CreateResult(ctx, &v1.Result{Id: store.NewID(store.ResultID), TopicId: topicID, RunId: runID, PaperId: store.NewID(store.PaperID),
+		Rows: []*v1.ResultRow{{Key: "r1", Cells: []*v1.ResultCell{{Field: "n_events"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		topicID string
+		runID   string
+		cell    *v1.AnalysisCell
+		want    bool
+	}{
+		{"a cell the run holds", topicID, runID, &v1.AnalysisCell{RowId: "r1", Field: "n_events"}, true},
+		{"another field of its row", topicID, runID, &v1.AnalysisCell{RowId: "r1", Field: "n_total"}, false},
+		{"another row", topicID, runID, &v1.AnalysisCell{RowId: "r2", Field: "n_events"}, false},
+		{"another topic's run", store.NewID(store.TopicID), runID, &v1.AnalysisCell{RowId: "r1", Field: "n_events"}, false},
+		{"no run", topicID, "", &v1.AnalysisCell{RowId: "r1", Field: "n_events"}, false},
+	}
+	for _, tc := range cases {
+		got, err := as.HoldsCell(ctx, tc.topicID, tc.runID, tc.cell)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: HoldsCell = %v, %v, want %v", tc.name, got, err, tc.want)
+		}
+	}
+}
