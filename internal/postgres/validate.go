@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"regexp"
 
 	"github.com/jackc/pgx/v5"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -36,6 +37,31 @@ func validatePublication(p *v1.Publication) error {
 		if id.GetScheme() == v1.Identifier_Unspecified || id.GetValue() == "" {
 			return store.InvalidContent
 		}
+	}
+	return nil
+}
+
+// validateVersion refuses a version with no stage, and an identifier that
+// names no scheme or holds no value; one naming a missing publication is the
+// foreign key's to refuse.
+func validateVersion(v *v1.PublicationVersion) error {
+	if v.GetStage() == v1.PublicationVersion_Unspecified {
+		return store.InvalidContent
+	}
+	for _, id := range v.GetIdentifiers() {
+		if id.GetScheme() == v1.Identifier_Unspecified || id.GetValue() == "" {
+			return store.InvalidContent
+		}
+	}
+	return nil
+}
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// validateFile refuses a file whose sha256 is not 64 lowercase hex characters.
+func validateFile(f *v1.PublicationFileSigned) error {
+	if !sha256Hex.MatchString(f.GetContent().GetSha256()) {
+		return store.InvalidContent
 	}
 	return nil
 }

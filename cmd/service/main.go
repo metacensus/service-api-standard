@@ -96,6 +96,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 	return service.Config{
 		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
 		Unsigned: postgres.NewUnsigned(pool),
+		Bytes:    postgres.NewBytes(pool),
 		Resolver: service.Resolvers{provider, doiProvider},
 		Searcher: provider,
 	}
