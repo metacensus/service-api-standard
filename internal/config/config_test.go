@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-var valid = map[string]string{"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173"}
+var valid = map[string]string{"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173", "TRUSTED_PROXY_HOPS": "1"}
 
 func TestLoad(t *testing.T) {
 	tests := []struct {
@@ -17,27 +17,27 @@ func TestLoad(t *testing.T) {
 	}{
 		{
 			name: "success - port defaults",
-			want: &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
+			want: &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
 		},
 		{
 			name:     "success - port and url are trimmed",
 			override: map[string]string{"PORT": " 8080 ", "DATABASE_URL": " postgres://db/x "},
-			want:     &Config{Port: 8080, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
+			want:     &Config{TrustedProxyHops: 1, Port: 8080, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
 		},
 		{
 			name:     "success - several trimmed origins",
 			override: map[string]string{"ALLOWED_ORIGINS": "https://a.example, http://localhost:5173"},
-			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"https://a.example", "http://localhost:5173"}},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"https://a.example", "http://localhost:5173"}},
 		},
 		{
 			name:     "success - ncbi key is trimmed",
 			override: map[string]string{"NCBI_API_KEY": " k "},
-			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, NCBIAPIKey: "k"},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, NCBIAPIKey: "k"},
 		},
 		{
 			name:     "success - review seed is trimmed",
 			override: map[string]string{"REVIEW_SEED": " dpyd "},
-			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeed: "dpyd"},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeed: "dpyd"},
 		},
 		{
 			name:         "error - review seed unknown",
@@ -78,6 +78,26 @@ func TestLoad(t *testing.T) {
 			name:         "error - port too large",
 			override:     map[string]string{"PORT": "65536"},
 			wantProblems: []string{`PORT must be an integer in 1-65535 (got "65536")`},
+		},
+		{
+			name:     "success - hops and the rate limit switch",
+			override: map[string]string{"TRUSTED_PROXY_HOPS": " 2 ", "RATE_LIMIT_DISABLED": "true"},
+			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, TrustedProxyHops: 2, RateLimitDisabled: true},
+		},
+		{
+			name:         "error - hops missing",
+			override:     map[string]string{"TRUSTED_PROXY_HOPS": ""},
+			wantProblems: []string{"TRUSTED_PROXY_HOPS is required"},
+		},
+		{
+			name:         "error - hops zero",
+			override:     map[string]string{"TRUSTED_PROXY_HOPS": "0"},
+			wantProblems: []string{`TRUSTED_PROXY_HOPS must be an integer of at least 1 (got "0")`},
+		},
+		{
+			name:         "error - rate limit switch not a boolean",
+			override:     map[string]string{"RATE_LIMIT_DISABLED": "maybe"},
+			wantProblems: []string{`RATE_LIMIT_DISABLED must be true or false (got "maybe")`},
 		},
 		{
 			name:     "error - every problem in one pass",

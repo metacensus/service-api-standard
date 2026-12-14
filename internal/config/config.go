@@ -25,7 +25,7 @@ type Config struct {
 	ReviewSeed string
 	// TrustedProxyHops is how many proxies in front append to X-Forwarded-For;
 	// Login and SignUp key their rate limits on the entry that many from the right.
-	// 0 ignores the header.
+	// At least 1, and required: behind a proxy every caller would otherwise share its address.
 	TrustedProxyHops int
 	// RateLimitDisabled turns off Login's and SignUp's rate limits.
 	RateLimitDisabled bool
@@ -79,18 +79,18 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 
 	hops := 0
-	if raw := strings.TrimSpace(getenv("TRUSTED_PROXY_HOPS")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 {
-			problems = append(problems, "TRUSTED_PROXY_HOPS must be a non-negative integer, got "+strconv.Quote(raw))
-		}
+	if raw := strings.TrimSpace(getenv("TRUSTED_PROXY_HOPS")); raw == "" {
+		problems = append(problems, "TRUSTED_PROXY_HOPS is required")
+	} else if n, err := strconv.Atoi(raw); err != nil || n < 1 {
+		problems = append(problems, "TRUSTED_PROXY_HOPS must be an integer of at least 1 (got "+strconv.Quote(raw)+")")
+	} else {
 		hops = n
 	}
 	disabled := false
 	if raw := strings.TrimSpace(getenv("RATE_LIMIT_DISABLED")); raw != "" {
 		b, err := strconv.ParseBool(raw)
 		if err != nil {
-			problems = append(problems, "RATE_LIMIT_DISABLED must be true or false, got "+strconv.Quote(raw))
+			problems = append(problems, "RATE_LIMIT_DISABLED must be true or false (got "+strconv.Quote(raw)+")")
 		}
 		disabled = b
 	}

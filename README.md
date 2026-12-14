@@ -15,6 +15,8 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 |---|---|---|
 | `DATABASE_URL` | — | Required. A Postgres connection string; it carries the password. |
 | `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. |
+| `TRUSTED_PROXY_HOPS` | — | Required, at least 1. How many proxies in front append to `X-Forwarded-For`; Login and SignUp rate-limit on the entry that many from the right, the caller's address. |
+| `RATE_LIMIT_DISABLED` | `false` | `true` turns off Login's and SignUp's rate limits (library-api's defaults: Login 20 a minute per address and 10 failures per 15 minutes per email; SignUp 10 an hour per address and 5 per email). |
 | `NCBI_API_KEY` | — | Optional. An NCBI key raises PubMed's rate for resolving and searching publications from 3 to 10 requests a second; it is a secret. |
 | `REVIEW_SEED` | — | Optional: `dpyd` loads CPIC's DPYD review methodology at start, then looks every 30 seconds for 30 minutes for the topic "DPYD genotype-guided 5-FU" with papers and Statement props, and writes one evidence question for each statement it lacks. Neither has a write route, so this is their only write path. Idempotent: a held methodology is kept and a held question is not repeated. A methodology change needs a new id in the file; a held one that differs is logged. |
 | `PORT` | `3001` | |
