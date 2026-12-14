@@ -41,7 +41,8 @@ test-race:
 
 ## test-adapter — the Postgres adapter suite against a container (needs Docker)
 test-adapter:
-	go test -tags=integration -race -count=1 -timeout 15m ./...
+	@# -p 1: no two test binaries race to start testcontainers' Ryuk reaper
+	go test -tags=integration -race -count=1 -p 1 -timeout 15m ./...
 
 ## test-artifact — the built image against Postgres (needs Docker; SERVICE_IMAGE skips the build)
 test-artifact:

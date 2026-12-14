@@ -235,7 +235,7 @@ func many[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, n
 
 // decode reads doc into m and, for an anchored record that still holds its
 // content, checks the content against the digest its user signature carries
-// as the assertion's challenge.
+// as the assertion's challenge. An anchored record holds content or removal.
 func decode(doc []byte, m proto.Message) error {
 	if err := contract.Unmarshal(doc, m); err != nil {
 		return err
@@ -244,18 +244,22 @@ func decode(doc []byte, m proto.Message) error {
 		return nil
 	}
 	r := m.ProtoReflect()
-	if !r.Has(r.Descriptor().Fields().ByName("content")) {
-		return nil
-	}
+	fields := r.Descriptor().Fields()
 	name := r.Descriptor().FullName()
-	sig := r.Get(r.Descriptor().Fields().ByName("user_signature")).Message().Interface().(*v1.Signature)
+	if !r.Has(fields.ByName("content")) {
+		if r.Has(fields.ByName("removal")) {
+			return nil
+		}
+		return fmt.Errorf("%s: holds neither content nor removal", name)
+	}
+	sig := r.Get(fields.ByName("user_signature")).Message().Interface().(*v1.Signature)
 	signed, err := challenge(sig)
 	if err != nil {
 		return fmt.Errorf("%s: user signature: %w", name, err)
 	}
 	digest, err := store.Digest(m)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: digest: %v", name, err) // %v: a stored record's fault is no caller's InvalidContent
 	}
 	if !bytes.Equal(signed, digest) {
 		return fmt.Errorf("%s: content no longer yields the digest its user signature holds", name)
@@ -282,12 +286,17 @@ var _ store.Remover = (*Store)(nil)
 
 // RemoveContent clears the content of the stored record record names and sets
 // removal on it, leaving both signatures. A removed user's email is freed.
+// Removing a removed record changes nothing, whether record is as read since
+// or as written before.
 func (s *Store) RemoveContent(ctx context.Context, record proto.Message, removal *v1.Removal) error {
 	const op = "RemoveContent"
 	if store.FormOf(record) != v1.Form_Anchored {
 		return store.InvalidContent
 	}
-	table, where, args := held(record)
+	table, where, args, err := held(record)
+	if err != nil {
+		return fail(op, err)
+	}
 	if table == "" {
 		return store.InvalidContent
 	}
@@ -300,11 +309,17 @@ func (s *Store) RemoveContent(ctx context.Context, record proto.Message, removal
 		if err := contract.Unmarshal(doc, stored); err != nil {
 			return err
 		}
+		m := stored.ProtoReflect()
+		fields := m.Descriptor().Fields()
+		if m.Has(fields.ByName("removal")) {
+			if !proto.Equal(sealed(stored), sealed(record)) {
+				return store.NotFound
+			}
+			return nil
+		}
 		if !proto.Equal(stored, record) {
 			return store.NotFound
 		}
-		m := stored.ProtoReflect()
-		fields := m.Descriptor().Fields()
 		m.Clear(fields.ByName("content"))
 		m.Set(fields.ByName("removal"), protoreflect.ValueOfMessage(proto.Clone(removal).ProtoReflect()))
 		doc, err := contract.Marshal(stored)
@@ -320,21 +335,49 @@ func (s *Store) RemoveContent(ctx context.Context, record proto.Message, removal
 	}))
 }
 
+// sealed is record without the content and removal its signatures outlive.
+func sealed(record proto.Message) proto.Message {
+	out := proto.Clone(record)
+	m := out.ProtoReflect()
+	fields := m.Descriptor().Fields()
+	m.Clear(fields.ByName("content"))
+	m.Clear(fields.ByName("removal"))
+	return out
+}
+
+// keyed is the condition on a topic's record id, which names the topic too
+// while the content that holds it remains.
+func keyed(id, topicID string) (where string, args []any) {
+	if topicID == "" {
+		return "id = $1", []any{id}
+	}
+	return "topic_id = $1 AND id = $2", []any{topicID, id}
+}
+
 // held names the table, and the key as a condition over $1.., of the row
-// record is stored in.
-func held(record proto.Message) (table, where string, args []any) {
+// record is stored in, whether or not its content is removed. A vote has no
+// id, so a removed one is found by its user signature.
+func held(record proto.Message) (table, where string, args []any, err error) {
 	switch r := record.(type) {
 	case *v1.UserSigned:
-		return "users", "id = $1", []any{r.GetId()}
+		return "users", "id = $1", []any{r.GetId()}, nil
 	case *v1.TopicSigned:
-		return "topics", "id = $1", []any{r.GetId()}
+		return "topics", "id = $1", []any{r.GetId()}, nil
 	case *v1.PropSigned:
-		return "props", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
+		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
+		return "props", where, args, nil
 	case *v1.PaperSigned:
-		return "papers", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
+		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
+		return "papers", where, args, nil
 	case *v1.VoteSigned:
-		c := r.GetContent()
-		return "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}
+		if c := r.GetContent(); c != nil {
+			return "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}, nil
+		}
+		sig, err := contract.Marshal(r.GetUserSignature())
+		if err != nil {
+			return "", "", nil, err
+		}
+		return "votes", "record->'userSignature' = $1::jsonb", []any{string(sig)}, nil
 	}
-	return "", "", nil
+	return "", "", nil, nil
 }
