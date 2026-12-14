@@ -27,10 +27,10 @@ func validateVote(callerID string, v *v1.VoteSigned) error {
 	return nil
 }
 
-// validatePublication refuses a publication with neither a DOI nor a PMID, and
-// an identifier that names no scheme or holds no value.
+// validatePublication refuses a publication with no identifier, and an
+// identifier that names no scheme or holds no value.
 func validatePublication(p *v1.Publication) error {
-	if p.GetDoi() == "" && p.GetPmid() == "" {
+	if len(p.GetIdentifiers()) == 0 {
 		return store.InvalidContent
 	}
 	for _, id := range p.GetIdentifiers() {

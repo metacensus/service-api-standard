@@ -39,7 +39,7 @@ func (u *Unsigned) CreatePublication(ctx context.Context, record *v1.Publication
 		if _, err := tx.Exec(ctx, `INSERT INTO publications (id, record) VALUES ($1, $2)`, record.GetId(), doc); err != nil {
 			return err
 		}
-		return holdIdentifiers(ctx, tx, "publication_id", record.GetId(), heldIdentifiers(record))
+		return holdIdentifiers(ctx, tx, "publication_id", record.GetId(), dedupe(record.GetIdentifiers()))
 	})
 	return fail(op, err)
 }
@@ -94,19 +94,6 @@ func (u *Unsigned) ListPublicationVersions(ctx context.Context, publicationID st
 		`SELECT record FROM publication_versions WHERE publication_id = $1 ORDER BY id`, publicationID)
 }
 
-// heldIdentifiers is the union of the record's identifiers and the ids its doi
-// and pmid fields name, each once.
-func heldIdentifiers(p *v1.Publication) []*v1.Identifier {
-	all := slices.Clone(p.GetIdentifiers())
-	if doi := p.GetDoi(); doi != "" {
-		all = append(all, &v1.Identifier{Scheme: v1.Identifier_Doi, Value: doi})
-	}
-	if pmid := p.GetPmid(); pmid != "" {
-		all = append(all, &v1.Identifier{Scheme: v1.Identifier_Pmid, Value: pmid})
-	}
-	return dedupe(all)
-}
-
 // dedupe drops each identifier already seen, by scheme and value.
 func dedupe(all []*v1.Identifier) []*v1.Identifier {
 	seen := map[string]bool{}
@@ -122,11 +109,19 @@ func (u *Unsigned) GetPublication(ctx context.Context, id string) (*v1.Publicati
 	return one(ctx, u.pool, "GetPublication", &v1.Publication{}, `SELECT record FROM publications WHERE id = $1`, id)
 }
 
-// FindPublication orders the DOI's holder first; an empty argument matches
+// FindPublicationByIdentifiers answers the publication holding the first of ids
+// that any publication holds; an identifier with no scheme or no value matches
 // nothing.
-func (u *Unsigned) FindPublication(ctx context.Context, doi, pmid string) (*v1.Publication, error) {
-	return one(ctx, u.pool, "FindPublication", &v1.Publication{},
-		`SELECT p.record FROM publication_identifiers i JOIN publications p ON p.id = i.publication_id
-		WHERE (i.scheme = 'Doi' AND i.value = $1 AND $1 <> '') OR (i.scheme = 'Pmid' AND i.value = $2 AND $2 <> '')
-		ORDER BY (i.scheme = 'Doi') DESC LIMIT 1`, doi, pmid)
+func (u *Unsigned) FindPublicationByIdentifiers(ctx context.Context, ids []*v1.Identifier) (*v1.Publication, error) {
+	schemes := make([]string, len(ids))
+	values := make([]string, len(ids))
+	for i, id := range ids {
+		schemes[i], values[i] = id.GetScheme().String(), id.GetValue()
+	}
+	return one(ctx, u.pool, "FindPublicationByIdentifiers", &v1.Publication{},
+		`SELECT p.record FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS q(scheme, value, n)
+		JOIN publication_identifiers i ON i.scheme = q.scheme AND i.value = q.value
+		JOIN publications p ON p.id = i.publication_id
+		WHERE q.scheme <> 'Unspecified' AND q.value <> ''
+		ORDER BY q.n LIMIT 1`, schemes, values)
 }
