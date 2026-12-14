@@ -147,6 +147,7 @@ func TestMigrate_StripsPublicationDoiAndPmid(t *testing.T) {
 		"pub:both":       `{"id": "pub:both", "doi": "10.1000/b", "identifiers": [{"scheme": "Doi", "value": "10.1000/b"}]}`,
 		"pub:other-doi":  `{"id": "pub:other-doi", "doi": "10.1000/c", "identifiers": [{"scheme": "Doi", "value": "10.1000/d"}]}`,
 		"pub:identifier": `{"id": "pub:identifier", "identifiers": [{"scheme": "Arxiv", "value": "2101.00001"}]}`,
+		"pub:pmid-only":  `{"id": "pub:pmid-only", "doi": "", "pmid": "2", "identifiers": [{"scheme": "Pmid", "value": "2"}]}`,
 	}
 	for id, doc := range records {
 		if _, err := pool.Exec(ctx, `INSERT INTO publications (id, record) VALUES ($1, $2)`, id, doc); err != nil {
@@ -164,11 +165,15 @@ func TestMigrate_StripsPublicationDoiAndPmid(t *testing.T) {
 		"pub:both":       `{"id": "pub:both", "identifiers": [{"scheme": "Doi", "value": "10.1000/b"}]}`,
 		"pub:other-doi":  `{"id": "pub:other-doi", "identifiers": [{"scheme": "Doi", "value": "10.1000/d"}, {"scheme": "Doi", "value": "10.1000/c"}]}`,
 		"pub:identifier": records["pub:identifier"],
+		"pub:pmid-only":  `{"id": "pub:pmid-only", "identifiers": [{"scheme": "Pmid", "value": "2"}]}`,
 	}
 	for id, w := range want {
 		var ok bool
 		if err := pool.QueryRow(ctx, `SELECT record = $2::jsonb FROM publications WHERE id = $1`, id, w).Scan(&ok); err != nil || !ok {
 			t.Errorf("record %s after Migrate does not equal %s (err %v)", id, w, err)
+		}
+		if _, err := postgres.NewUnsigned(pool).GetPublication(ctx, id); err != nil {
+			t.Errorf("GetPublication(%s) after Migrate: %v", id, err)
 		}
 	}
 }
