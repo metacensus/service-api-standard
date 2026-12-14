@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
+	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 )
@@ -39,6 +41,13 @@ func (f *fakeReviews) CreateMethodology(_ context.Context, m *v1.Methodology) er
 	return nil
 }
 
+func (f *fakeReviews) GetMethodology(context.Context, string) (*v1.Methodology, error) {
+	m := &v1.Methodology{}
+	raw, _ := files.ReadFile(datasets["dpyd"].file)
+	err := contract.Unmarshal(raw, m)
+	return m, err
+}
+
 func (f *fakeReviews) ListQuestions(context.Context, string) ([]*v1.Question, error) {
 	return f.questions, nil
 }
@@ -49,10 +58,11 @@ func (f *fakeReviews) CreateQuestion(_ context.Context, q *v1.Question) error {
 }
 
 func records() fakeRecords {
-	topicID := store.NewID(store.TopicID)
+	topicID := "topic-dpyd"
 	return fakeRecords{
 		topics: []*v1.TopicSigned{
-			{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "Other"}},
+			{Id: "topic-other", Content: &v1.Topic{Name: "Other"}},
+			{Id: "topic-removed", Content: &v1.Topic{Name: datasets["dpyd"].topic}, Removal: &v1.Removal{}},
 			{Id: topicID, Content: &v1.Topic{Name: datasets["dpyd"].topic}},
 		},
 		props: []*v1.PropSigned{
@@ -61,20 +71,23 @@ func records() fakeRecords {
 			{Id: "p3", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
 			{Id: "p4", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "Removed."}, Removal: &v1.Removal{}},
 		},
-		papers: []*v1.PaperSigned{{Id: "pa1"}, {Id: "pa2"}},
+		papers: []*v1.PaperSigned{{Id: "pa1"}, {Id: "pa2"}, {Id: "pa3", Removal: &v1.Removal{}}},
 	}
 }
 
-func load(t *testing.T, rec Records, rv *fakeReviews) {
+func start(t *testing.T, rec Records, rv *fakeReviews) {
 	t.Helper()
-	if err := Load(t.Context(), "dpyd", rec, rv, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	finished, err := Start(t.Context(), "dpyd", rec, rv, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, time.Second)
+	if err != nil {
 		t.Fatal(err)
 	}
+	<-finished
 }
 
-func TestLoad_WritesMethodologyAndOneQuestionPerStatement(t *testing.T) {
+func TestStart_WritesMethodologyAndOneQuestionPerStatement(t *testing.T) {
+	rec := records()
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	load(t, records(), rv)
+	start(t, rec, rv)
 
 	if len(rv.methodologies) != 1 {
 		t.Fatalf("methodologies = %d, want 1", len(rv.methodologies))
@@ -82,46 +95,87 @@ func TestLoad_WritesMethodologyAndOneQuestionPerStatement(t *testing.T) {
 	if len(rv.questions) != 2 {
 		t.Fatalf("questions = %d, want 2", len(rv.questions))
 	}
-	if got := rv.questions[0].GetText(); got != "A is 0.75." {
-		t.Errorf("text = %q, want the statement without its source", got)
+	q := rv.questions[0]
+	if q.GetText() != "A is 0.75." {
+		t.Errorf("text = %q, want the statement without its source", q.GetText())
 	}
-	if got := len(rv.questions[0].GetPaperIds()); got != 2 {
-		t.Errorf("paper ids = %d, want 2", got)
+	if q.GetTopicId() != "topic-dpyd" || q.GetCategory() != category {
+		t.Errorf("topic %q, category %q", q.GetTopicId(), q.GetCategory())
 	}
-	for id := range rv.methodologies {
-		if rv.questions[0].GetMethodologyId() != id {
-			t.Errorf("question names %q, want the loaded methodology %q", rv.questions[0].GetMethodologyId(), id)
-		}
+	if got := q.GetPaperIds(); len(got) != 2 || got[0] != "pa1" {
+		t.Errorf("paper ids = %v, want the two live papers", got)
+	}
+	if !rv.methodologies[q.GetMethodologyId()] {
+		t.Errorf("question names %q, not the loaded methodology", q.GetMethodologyId())
 	}
 }
 
-func TestLoad_IsIdempotent(t *testing.T) {
-	rv := &fakeReviews{methodologies: map[string]bool{}}
+func TestStart_IsIdempotentAndCompletesAPartialLoad(t *testing.T) {
 	rec := records()
-	load(t, rec, rv)
-	load(t, rec, rv)
+	rv := &fakeReviews{methodologies: map[string]bool{}}
+	start(t, rec, rv)
+	start(t, rec, rv)
 	if len(rv.methodologies) != 1 || len(rv.questions) != 2 {
-		t.Errorf("after two loads: %d methodologies, %d questions; want 1 and 2", len(rv.methodologies), len(rv.questions))
+		t.Fatalf("after two loads: %d methodologies, %d questions; want 1 and 2", len(rv.methodologies), len(rv.questions))
+	}
+	rv.questions = rv.questions[:1]
+	start(t, rec, rv)
+	if len(rv.questions) != 2 {
+		t.Errorf("questions = %d after a partial load, want the missing one added", len(rv.questions))
 	}
 }
 
-func TestLoad_SkipsQuestionsWithoutTheTopic(t *testing.T) {
+func TestStart_WaitsForTheTopic(t *testing.T) {
+	rec := &lateRecords{fakeRecords: records(), after: 3}
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	load(t, fakeRecords{}, rv)
+	start(t, rec, rv)
+	if len(rv.questions) != 2 {
+		t.Errorf("questions = %d, want 2 once the topic appeared", len(rv.questions))
+	}
+}
+
+func TestStart_GivesUpWithoutTheTopic(t *testing.T) {
+	rv := &fakeReviews{methodologies: map[string]bool{}}
+	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, rv, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-finished
 	if len(rv.methodologies) != 1 || len(rv.questions) != 0 {
 		t.Errorf("%d methodologies, %d questions; want 1 and 0", len(rv.methodologies), len(rv.questions))
 	}
 }
 
-func TestLoad_RefusesUnknownName(t *testing.T) {
-	if err := Load(t.Context(), "nope", fakeRecords{}, &fakeReviews{}, slog.Default()); err == nil {
+func TestStart_WaitsForPapers(t *testing.T) {
+	rec := records()
+	rec.papers = nil
+	rv := &fakeReviews{methodologies: map[string]bool{}}
+	finished, err := Start(t.Context(), "dpyd", rec, rv, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-finished
+	if len(rv.questions) != 0 {
+		t.Errorf("questions = %d, want none before the topic has papers", len(rv.questions))
+	}
+}
+
+func TestStart_RefusesUnknownName(t *testing.T) {
+	if _, err := Start(t.Context(), "nope", fakeRecords{}, &fakeReviews{}, slog.Default(), time.Millisecond, time.Millisecond); err == nil {
 		t.Error("want an error for an unknown seed")
 	}
 }
 
-// TestEmbeddedMethodologyIsValid holds the embedded file to the store's rules,
-// so a bad edit fails here and not at boot.
-func TestEmbeddedMethodologyIsValid(t *testing.T) {
-	rv := &fakeReviews{methodologies: map[string]bool{}}
-	load(t, fakeRecords{}, rv)
+// lateRecords shows the topic only from its after-th ListTopics call.
+type lateRecords struct {
+	fakeRecords
+	after, calls int
+}
+
+func (l *lateRecords) ListTopics(ctx context.Context) ([]*v1.TopicSigned, error) {
+	l.calls++
+	if l.calls < l.after {
+		return nil, nil
+	}
+	return l.fakeRecords.ListTopics(ctx)
 }

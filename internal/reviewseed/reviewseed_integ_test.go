@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/service-api-standard/internal/postgres"
@@ -14,28 +15,51 @@ import (
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
 )
 
-// TestLoad_EmbeddedMethodologyPassesStoreRules loads every dataset into
-// Postgres twice: the store's own rules accept it, and a second boot holds it.
-func TestLoad_EmbeddedMethodologyPassesStoreRules(t *testing.T) {
+// records is a seeded topic as the store would list it. A question's topic id
+// is not a foreign key, so the topic needs no row.
+type records struct{}
+
+const topicName = "DPYD genotype-guided 5-FU"
+
+func (records) ListTopics(context.Context) ([]*v1.TopicSigned, error) {
+	return []*v1.TopicSigned{{Id: "topic-1", Content: &v1.Topic{Name: topicName}}}, nil
+}
+
+func (records) ListProps(context.Context, string) ([]*v1.PropSigned, error) {
+	return []*v1.PropSigned{
+		{Id: "p1", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "A is 0.75.\n\nSource: x."}},
+		{Id: "p2", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
+	}, nil
+}
+
+func (records) ListPapers(context.Context, string) ([]*v1.PaperSigned, error) {
+	return []*v1.PaperSigned{{Id: "pa1"}}, nil
+}
+
+// TestStart_PassesStoreRulesAndIsIdempotent loads each dataset into Postgres
+// twice: the store accepts the embedded methodology and the questions, and a
+// second boot holds them.
+func TestStart_PassesStoreRulesAndIsIdempotent(t *testing.T) {
 	reviews := postgres.NewReviews(pgtest.Fresh(t))
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, name := range reviewseed.Names {
 		for range 2 {
-			if err := reviewseed.Load(t.Context(), name, empty{}, reviews, log); err != nil {
+			finished, err := reviewseed.Start(t.Context(), name, records{}, reviews, log, time.Millisecond, 10*time.Second)
+			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
+			<-finished
 		}
 	}
-	got, err := reviews.ListMethodologies(t.Context())
+	ms, err := reviews.ListMethodologies(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != len(reviewseed.Names) {
-		t.Errorf("methodologies = %d, want %d", len(got), len(reviewseed.Names))
+	qs, err := reviews.ListQuestions(t.Context(), "topic-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != len(reviewseed.Names) || len(qs) != 2 {
+		t.Errorf("%d methodologies, %d questions; want %d and 2", len(ms), len(qs), len(reviewseed.Names))
 	}
 }
-
-// empty holds no topic, so only the methodology loads.
-type empty struct{ reviewseed.Records }
-
-func (empty) ListTopics(context.Context) ([]*v1.TopicSigned, error) { return nil, nil }

@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -29,14 +31,21 @@ type dataset struct {
 	file string
 	// topic is the name of the topic the questions attach to. The topic's
 	// id is minted by whoever creates it and changes with every reload of the
-	// topic, so the topic is found by name; when no topic of that name exists
-	// the questions are skipped with a log line and a later boot loads them.
+	// topic, so the topic is found by name; Run looks again every Interval
+	// until it exists with its papers and statements, or gives up after Window.
 	topic string
 }
 
 var datasets = map[string]dataset{
 	"dpyd": {file: "dpyd/methodology.json", topic: "DPYD genotype-guided 5-FU"},
 }
+
+// Interval and Window are how often Run looks for the topic and how long it
+// keeps looking: a topic is seeded after the service boots.
+const (
+	Interval = 30 * time.Second
+	Window   = 30 * time.Minute
+)
 
 // sourceSeparator ends a statement's text where its citation begins.
 const sourceSeparator = "\n\nSource:"
@@ -51,40 +60,85 @@ type Records interface {
 	ListPapers(ctx context.Context, topicID string) ([]*v1.PaperSigned, error)
 }
 
-// Load writes the named dataset's methodology, then, when its topic exists
-// and holds no question yet, one question for each of the topic's Statement
-// props, resting on all of the topic's papers. Each step is idempotent: a
-// methodology already held is kept, and a topic that holds questions is left
-// alone.
-func Load(ctx context.Context, name string, records Records, reviews store.Reviews, log *slog.Logger) error {
+// LoadMethodology writes the named dataset's methodology. One already held is
+// kept; a held one that differs from the embedded file is logged, since a
+// version is never edited and the file's change belongs under a new id.
+func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, log *slog.Logger) (*v1.Methodology, error) {
 	ds, ok := datasets[name]
 	if !ok {
-		return fmt.Errorf("unknown review seed %q", name)
+		return nil, fmt.Errorf("unknown review seed %q", name)
 	}
 	raw, err := files.ReadFile(ds.file)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m := &v1.Methodology{}
 	if err := contract.Unmarshal(raw, m); err != nil {
-		return fmt.Errorf("review seed %s: %w", name, err)
+		return nil, fmt.Errorf("review seed %s: %w", name, err)
 	}
+	want := proto.Clone(m).(*v1.Methodology)
 	m.Recorded = timestamppb.Now()
 	switch err := reviews.CreateMethodology(ctx, m); {
 	case err == nil:
 		log.Info("review seed: methodology created", slog.String("event", "review_seed_methodology"), slog.String("id", m.GetId()))
 	case store.KindOf(err) == store.AlreadyExists:
+		held, err := reviews.GetMethodology(ctx, m.GetId())
+		if err != nil {
+			return nil, fmt.Errorf("review seed %s: methodology: %w", name, err)
+		}
+		held.Recorded = nil
+		if !proto.Equal(held, want) {
+			log.Warn("review seed: held methodology differs from the embedded file; a change needs a new id", slog.String("event", "review_seed_methodology_differs"), slog.String("id", m.GetId()))
+		}
 		log.Info("review seed: methodology held", slog.String("event", "review_seed_methodology_held"), slog.String("id", m.GetId()))
 	default:
-		return fmt.Errorf("review seed %s: methodology: %w", name, err)
+		return nil, fmt.Errorf("review seed %s: methodology: %w", name, err)
 	}
-	return loadQuestions(ctx, ds, m.GetId(), records, reviews, log)
+	return m, nil
 }
 
-func loadQuestions(ctx context.Context, ds dataset, methodologyID string, records Records, reviews store.Reviews, log *slog.Logger) error {
+// Start loads the named dataset's methodology before it returns, an error
+// refusing the caller's start, then looks for its questions' topic in the
+// background every interval until they are all held or window passes: the
+// topic is seeded after the service boots. The returned channel closes when
+// that work ends.
+func Start(ctx context.Context, name string, records Records, reviews store.Reviews, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
+	m, err := LoadMethodology(ctx, name, reviews, log)
+	if err != nil {
+		return nil, err
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		ctx, cancel := context.WithTimeout(ctx, window)
+		defer cancel()
+		for {
+			done, err := loadQuestions(ctx, datasets[name], m.GetId(), records, reviews, log)
+			if err != nil {
+				log.Warn("review seed: questions not loaded", slog.String("event", "review_seed_retry"), slog.String("error", err.Error()))
+			}
+			if done {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				log.Warn("review seed: gave up waiting for the topic", slog.String("event", "review_seed_gave_up"), slog.String("topic", datasets[name].topic))
+				return
+			case <-time.After(interval):
+			}
+		}
+	}()
+	return finished, nil
+}
+
+// loadQuestions writes one question for each of the topic's Statement props
+// the topic does not yet hold under this methodology, matched by text, resting
+// on all of the topic's papers. It reports done when the topic exists with
+// papers and every statement has its question.
+func loadQuestions(ctx context.Context, ds dataset, methodologyID string, records Records, reviews store.Reviews, log *slog.Logger) (bool, error) {
 	topics, err := records.ListTopics(ctx)
 	if err != nil {
-		return fmt.Errorf("review seed: topics: %w", err)
+		return false, fmt.Errorf("topics: %w", err)
 	}
 	var topicID string
 	for _, t := range topics {
@@ -94,24 +148,15 @@ func loadQuestions(ctx context.Context, ds dataset, methodologyID string, record
 		}
 	}
 	if topicID == "" {
-		log.Info("review seed: topic absent, questions skipped", slog.String("event", "review_seed_topic_absent"), slog.String("topic", ds.topic))
-		return nil
-	}
-	held, err := reviews.ListQuestions(ctx, topicID)
-	if err != nil {
-		return fmt.Errorf("review seed: questions: %w", err)
-	}
-	if len(held) > 0 {
-		log.Info("review seed: questions held", slog.String("event", "review_seed_questions_held"), slog.String("topic_id", topicID))
-		return nil
+		return false, nil
 	}
 	props, err := records.ListProps(ctx, topicID)
 	if err != nil {
-		return fmt.Errorf("review seed: props: %w", err)
+		return false, fmt.Errorf("props: %w", err)
 	}
 	papers, err := records.ListPapers(ctx, topicID)
 	if err != nil {
-		return fmt.Errorf("review seed: papers: %w", err)
+		return false, fmt.Errorf("papers: %w", err)
 	}
 	var paperIDs []string
 	for _, p := range papers {
@@ -119,26 +164,46 @@ func loadQuestions(ctx context.Context, ds dataset, methodologyID string, record
 			paperIDs = append(paperIDs, p.GetId())
 		}
 	}
-	created := 0
+	var texts []string
 	for _, p := range props {
-		if p.GetRemoval() != nil || p.GetContent().GetType() != v1.Prop_Statement {
+		if p.GetRemoval() == nil && p.GetContent().GetType() == v1.Prop_Statement {
+			text, _, _ := strings.Cut(p.GetContent().GetDescription(), sourceSeparator)
+			texts = append(texts, strings.TrimSpace(text))
+		}
+	}
+	if len(paperIDs) == 0 || len(texts) == 0 {
+		return false, nil
+	}
+	held, err := reviews.ListQuestions(ctx, topicID)
+	if err != nil {
+		return false, fmt.Errorf("questions: %w", err)
+	}
+	have := map[string]bool{}
+	for _, q := range held {
+		if q.GetMethodologyId() == methodologyID {
+			have[q.GetText()] = true
+		}
+	}
+	created := 0
+	for _, text := range texts {
+		if have[text] {
 			continue
 		}
-		text, _, _ := strings.Cut(p.GetContent().GetDescription(), sourceSeparator)
 		q := &v1.Question{
 			Id:            store.NewID(store.QuestionID),
 			Recorded:      timestamppb.Now(),
 			TopicId:       topicID,
 			MethodologyId: methodologyID,
-			Text:          strings.TrimSpace(text),
+			Text:          text,
 			Category:      category,
 			PaperIds:      paperIDs,
 		}
-		if err := reviews.CreateQuestion(ctx, q); err != nil && store.KindOf(err) != store.AlreadyExists {
-			return fmt.Errorf("review seed: question: %w", err)
+		if err := reviews.CreateQuestion(ctx, q); err != nil {
+			return false, fmt.Errorf("question: %w", err)
 		}
+		have[text] = true
 		created++
 	}
-	log.Info("review seed: questions created", slog.String("event", "review_seed_questions"), slog.String("topic_id", topicID), slog.Int("count", created))
-	return nil
+	log.Info("review seed: questions held", slog.String("event", "review_seed_questions"), slog.String("topic_id", topicID), slog.Int("created", created))
+	return true, nil
 }
