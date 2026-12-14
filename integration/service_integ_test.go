@@ -116,7 +116,7 @@ func TestRefusesToBoot(t *testing.T) {
 		{"error - no DATABASE_URL", map[string]string{}},
 		{"error - Postgres unreachable", map[string]string{
 			"DATABASE_URL":    "postgres://service:service@127.0.0.1:1/service?sslmode=disable&connect_timeout=3",
-			"ALLOWED_ORIGINS": origin,
+			"ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1",
 		}},
 	}
 
@@ -143,7 +143,7 @@ func TestServes(t *testing.T) {
 	netName := newNetwork(t, ctx)
 	startPostgres(t, ctx, netName)
 
-	req := serviceRequest(t, map[string]string{"DATABASE_URL": dbURL, "ALLOWED_ORIGINS": origin},
+	req := serviceRequest(t, map[string]string{"DATABASE_URL": dbURL, "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"},
 		wait.ForHTTP("/healthz").WithPort(servicePort).WithStartupTimeout(bootTimeout))
 	req.Networks = []string{netName}
 	container := start(t, ctx, req)

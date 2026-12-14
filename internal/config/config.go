@@ -23,6 +23,12 @@ type Config struct {
 	NCBIAPIKey string
 	// ReviewSeed names the review dataset loaded at boot, one of reviewseed.Names; empty loads none.
 	ReviewSeed string
+	// TrustedProxyHops is how many proxies in front append to X-Forwarded-For;
+	// Login and SignUp key their rate limits on the entry that many from the right.
+	// At least 1, and required: behind a proxy every caller would otherwise share its address.
+	TrustedProxyHops int
+	// RateLimitDisabled turns off Login's and SignUp's rate limits.
+	RateLimitDisabled bool
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -72,10 +78,27 @@ func Load(getenv func(string) string) (*Config, error) {
 		problems = append(problems, fmt.Sprintf("REVIEW_SEED must be one of %v or empty (got %q)", reviewseed.Names, seed))
 	}
 
+	hops := 0
+	if raw := strings.TrimSpace(getenv("TRUSTED_PROXY_HOPS")); raw == "" {
+		problems = append(problems, "TRUSTED_PROXY_HOPS is required")
+	} else if n, err := strconv.Atoi(raw); err != nil || n < 1 {
+		problems = append(problems, "TRUSTED_PROXY_HOPS must be an integer of at least 1 (got "+strconv.Quote(raw)+")")
+	} else {
+		hops = n
+	}
+	disabled := false
+	if raw := strings.TrimSpace(getenv("RATE_LIMIT_DISABLED")); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			problems = append(problems, "RATE_LIMIT_DISABLED must be true or false (got "+strconv.Quote(raw)+")")
+		}
+		disabled = b
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{TrustedProxyHops: hops, RateLimitDisabled: disabled, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 func isOrigin(s string) bool {
