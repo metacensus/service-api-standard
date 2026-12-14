@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,7 +38,15 @@ const (
 // efetch is the NCBI record for work.
 const efetch = `<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>30348537</PMID><Article><ArticleTitle>DPYD genotyping</ArticleTitle><ELocationID EIdType="doi" ValidYN="Y">10.1200/jco.2018.79.5780</ELocationID></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>`
 
-var work = &v1.Publication{Doi: "10.1200/jco.2018.79.5780", Pmid: "30348537", Title: "DPYD genotyping"}
+var (
+	workDOI  = &v1.Identifier{Scheme: v1.Identifier_Doi, Value: "10.1200/jco.2018.79.5780"}
+	workPMID = &v1.Identifier{Scheme: v1.Identifier_Pmid, Value: "30348537"}
+)
+
+// holds reports whether p lists id among its identifiers.
+func holds(p *v1.Publication, id *v1.Identifier) bool {
+	return slices.ContainsFunc(p.GetIdentifiers(), func(have *v1.Identifier) bool { return proto.Equal(have, id) })
+}
 
 func TestServiceConfig(t *testing.T) {
 	var mu sync.Mutex
@@ -50,8 +59,8 @@ func TestServiceConfig(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "efetch.fcgi"):
 			_, _ = io.WriteString(w, efetch)
-		case strings.Contains(q.Get("term"), work.GetDoi()):
-			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+work.GetPmid()+`"]}}`)
+		case strings.Contains(q.Get("term"), workDOI.GetValue()):
+			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
 		default:
 			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":[]}}`)
 		}
@@ -86,7 +95,7 @@ func TestServiceConfig(t *testing.T) {
 	}
 
 	t.Run("error - a publication no provider knows is not found", func(t *testing.T) {
-		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: "10.1000/unknown"}, http.StatusNotFound, nil)
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: &v1.Identifier{Scheme: v1.Identifier_Doi, Value: "10.1000/unknown"}}, http.StatusNotFound, nil)
 		got := queries()
 		if len(got) != 1 || got[0].Get("api_key") != "test-key" || got[0].Get("term") != `"10.1000/unknown"[doi]` {
 			t.Errorf("NCBI queries = %v, want one DOI search carrying the key", got)
@@ -100,14 +109,14 @@ func TestServiceConfig(t *testing.T) {
 
 	t.Run("success - an unsigned write carries no signature", func(t *testing.T) {
 		var created v1.Publication
-		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: work.GetDoi()}, http.StatusOK, &created)
-		if created.GetId() == "" || created.GetPmid() != work.GetPmid() {
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &created)
+		if created.GetId() == "" || !holds(&created, workPMID) {
 			t.Fatalf("created = %v, want the resolved work with an id", &created)
 		}
 		var got v1.Publication
 		call(t, ts, "/publication/"+created.GetId(), token, nil, http.StatusOK, &got)
-		if got.GetDoi() != work.GetDoi() {
-			t.Errorf("stored doi = %q, want %q", got.GetDoi(), work.GetDoi())
+		if !holds(&got, workDOI) {
+			t.Errorf("stored identifiers = %v, want %v among them", got.GetIdentifiers(), workDOI)
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -118,7 +127,7 @@ func TestServiceConfig(t *testing.T) {
 
 	t.Run("success - a PDF uploaded to a version reads back", func(t *testing.T) {
 		var pub v1.Publication
-		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: work.GetDoi()}, http.StatusOK, &pub)
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
 		var version v1.PublicationVersion
 		call(t, ts, "/publication/"+pub.GetId()+"/version", token,
 			&v1.PublicationVersionCreateRequest{PublicationId: pub.GetId(), Stage: v1.PublicationVersion_AcceptedManuscript}, http.StatusOK, &version)

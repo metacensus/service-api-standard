@@ -63,12 +63,10 @@ func TestValidatePublication_Publication(t *testing.T) {
 		pub  *v1.Publication
 		want error
 	}{
-		{"success - DOI only", &v1.Publication{Doi: "10.1000/x"}, nil},
-		{"success - PMID only", &v1.Publication{Pmid: "1"}, nil},
-		{"success - with identifiers", &v1.Publication{Pmid: "1", Identifiers: []*v1.Identifier{doi}}, nil},
-		{"error - neither", &v1.Publication{}, store.InvalidContent},
-		{"error - identifier without a scheme", &v1.Publication{Pmid: "1", Identifiers: []*v1.Identifier{{Value: "x"}}}, store.InvalidContent},
-		{"error - identifier without a value", &v1.Publication{Pmid: "1", Identifiers: []*v1.Identifier{{Scheme: v1.Identifier_Arxiv}}}, store.InvalidContent},
+		{"success - one identifier", &v1.Publication{Identifiers: []*v1.Identifier{doi}}, nil},
+		{"error - no identifier", &v1.Publication{}, store.InvalidContent},
+		{"error - identifier without a scheme", &v1.Publication{Identifiers: []*v1.Identifier{doi, {Value: "x"}}}, store.InvalidContent},
+		{"error - identifier without a value", &v1.Publication{Identifiers: []*v1.Identifier{doi, {Scheme: v1.Identifier_Arxiv}}}, store.InvalidContent},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
