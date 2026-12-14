@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"fmt"
 	"testing"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -28,7 +29,44 @@ func TestStore_Conformance(t *testing.T) {
 			return postgres.NewUnsigned(pgtest.Shared(t))
 		},
 		Signatures: storetest.Hard,
+		Tamper:     tamper,
 	})
+}
+
+// tamper empties the stored content of record's row, so a read of it no longer
+// yields the digest its signature holds.
+func tamper(t *testing.T, s store.Store, record proto.Message) func() {
+	t.Helper()
+	pool := pgtest.Shared(t)
+	var table, where string
+	var args []any
+	switch r := record.(type) {
+	case *v1.UserSigned:
+		table, where, args = "users", "id = $1", []any{r.GetId()}
+	case *v1.TopicSigned:
+		table, where, args = "topics", "id = $1", []any{r.GetId()}
+	case *v1.PropSigned:
+		table, where, args = "props", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
+	case *v1.PaperSigned:
+		table, where, args = "papers", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
+	case *v1.VoteSigned:
+		c := r.GetContent()
+		table, where, args = "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}
+	default:
+		t.Fatalf("tamper: no table holds %T", record)
+	}
+	var doc []byte
+	if err := pool.QueryRow(t.Context(), `SELECT record FROM `+table+` WHERE `+where, args...).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE `+table+` SET record = jsonb_set(record, '{content}', '{}') WHERE `+where, args...); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if _, err := pool.Exec(context.Background(), `UPDATE `+table+` SET record = $`+fmt.Sprint(len(args)+1)+` WHERE `+where, append(args, doc)...); err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 func TestUnsigned_Conformance(t *testing.T) {
@@ -84,6 +122,41 @@ func TestStore_NulInContent(t *testing.T) {
 	topic.Interpretation, topic.UserSignature = sign(t, key, topic.GetContent())
 	if err := s.CreateTopic(ctx, userID, topic); store.KindOf(err) != store.InvalidContent {
 		t.Errorf("CreateTopic = %v, want InvalidContent", err)
+	}
+}
+
+// A removed user's email no longer enrolls a credential and can be enrolled again.
+func TestStore_RemovedUserFreesEmail(t *testing.T) {
+	s := postgres.New(pgtest.Fresh(t), policy)
+	ctx := context.Background()
+
+	enroll := func() *v1.UserSigned {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := signing.EncodePublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+		user.Interpretation, user.UserSignature = sign(t, key, user.GetContent())
+		if err := s.EnrollUser(ctx, user, pub, "hash"); err != nil {
+			t.Fatalf("EnrollUser: %v", err)
+		}
+		return user
+	}
+	first := enroll()
+	removal := &v1.Removal{UserId: first.GetId(), Recorded: timestamppb.Now()}
+	if err := s.RemoveContent(ctx, first, removal); err != nil {
+		t.Fatalf("RemoveContent: %v", err)
+	}
+	if _, _, err := s.Credential(ctx, "u@example.test"); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("Credential = %v, want Unauthenticated", err)
+	}
+	second := enroll()
+	if id, _, err := s.Credential(ctx, "u@example.test"); err != nil || id != second.GetId() {
+		t.Errorf("Credential = %q, %v, want %q", id, err, second.GetId())
 	}
 }
 
