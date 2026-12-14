@@ -5,9 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,11 +18,11 @@ import (
 	"github.com/metacensus/library-api/go/signing"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
+	"github.com/metacensus/service-api-standard/internal/signtest"
 )
 
 const (
@@ -33,11 +30,8 @@ const (
 	origin = "https://" + rpID
 )
 
-// work is the one work the test's provider knows.
 var work = &v1.Publication{Doi: "10.1200/jco.2018.79.5780", Pmid: "30348537", Title: "DPYD genotyping"}
 
-// resolver stands in for PubMed, the one seam serviceConfig leaves to a test:
-// the process has no provider to configure yet.
 type resolver struct{}
 
 func (resolver) Resolve(_ context.Context, doi, pmid string) (*v1.Publication, error) {
@@ -47,10 +41,6 @@ func (resolver) Resolve(_ context.Context, doi, pmid string) (*v1.Publication, e
 	return nil, service.ErrUnresolved
 }
 
-// TestServiceConfig serves serviceConfig's composition over a real Postgres:
-// an unsigned write needs no signature, and a signed one has its signature
-// verified. It fails if the process stops passing Unsigned, or stops passing
-// the verifying Store.
 func TestServiceConfig(t *testing.T) {
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}})
 	cfg.Resolver = resolver{}
@@ -58,12 +48,12 @@ func TestServiceConfig(t *testing.T) {
 	ts := httptest.NewServer(server.New(0, service.New(cfg), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
-	me := newParticipant(t)
+	me := signtest.New(t, rpID, origin)
 	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
-	interp, sig := me.sign(user)
+	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.publicKey, UserSignature: sig,
+		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 
@@ -86,14 +76,14 @@ func TestServiceConfig(t *testing.T) {
 	}
 
 	t.Run("success - a signed write has its signature verified", func(t *testing.T) {
-		interp, sig := me.sign(topic)
+		interp, sig := me.Sign(topic)
 		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &v1.TopicSigned{})
 	})
 
 	t.Run("error - a forged signature is refused", func(t *testing.T) {
-		forger := newParticipant(t)
-		interp, sig := forger.sign(topic)
-		sig.KeyId = me.keyID
+		forger := signtest.New(t, rpID, origin)
+		interp, sig := forger.Sign(topic)
+		sig.KeyId = me.KeyID
 		call(t, ts, "/topic", token, create(interp, sig), http.StatusBadRequest, nil)
 	})
 
@@ -102,8 +92,7 @@ func TestServiceConfig(t *testing.T) {
 	})
 }
 
-// call posts in (a GET when nil) as protojson, requires status, and decodes
-// the answer into out when it is non-nil.
+// call is a GET when in is nil.
 func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Message, status int, out proto.Message) {
 	t.Helper()
 	method, body := http.MethodGet, []byte(nil)
@@ -138,46 +127,4 @@ func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Messag
 			t.Fatalf("decode %s %s: %v", method, path, err)
 		}
 	}
-}
-
-type participant struct {
-	t         *testing.T
-	key       *ecdsa.PrivateKey
-	keyID     string
-	publicKey string // as SignUpRequest.public_key carries it
-}
-
-func newParticipant(t *testing.T) *participant {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	keyID, err := signing.KeyID(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("thumbprint key: %v", err)
-	}
-	publicKey, err := signing.EncodePublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("encode key: %v", err)
-	}
-	return &participant{t: t, key: key, keyID: keyID, publicKey: publicKey}
-}
-
-// sign produces the interpretation and a signature over content, shaped like
-// a user-verified passkey assertion.
-func (p *participant) sign(content proto.Message) (*v1.Interpretation, *v1.Signature) {
-	p.t.Helper()
-	interp := signing.Interpretation(content)
-	at := timestamppb.Now()
-	challenge, err := signing.UserChallenge(content, interp, p.keyID, at)
-	if err != nil {
-		p.t.Fatalf("compute challenge: %v", err)
-	}
-	authData := signing.AuthenticatorData(rpID, signing.FlagUP|signing.FlagUV)
-	assertion, err := signing.Assert(p.key, challenge, authData, signing.ClientData{Type: signing.TypeGet, Origin: origin})
-	if err != nil {
-		p.t.Fatalf("assert: %v", err)
-	}
-	return interp, &v1.Signature{KeyId: p.keyID, Time: at, Assertion: assertion}
 }

@@ -6,9 +6,6 @@ package integration
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,12 +16,12 @@ import (
 	contract "github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
-	"github.com/metacensus/library-api/go/signing"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/metacensus/service-api-standard/internal/signtest"
 )
 
 const (
@@ -176,16 +173,16 @@ func TestServes(t *testing.T) {
 	})
 
 	t.Run("success - sign up, then a topic, a prop and a vote", func(t *testing.T) {
-		me := newParticipant(t)
+		me := signtest.New(t, rpID, origin)
 
 		user := &v1.User{Name: "Ada", Email: "ada@integration.invalid", Country: "GB"}
-		interp, sig := me.sign(user)
+		interp, sig := me.Sign(user)
 		var session v1.Session
 		api.call(http.MethodPost, "/signup", "", &v1.SignUpRequest{
 			Content:        user,
 			Password:       "correct horse battery staple",
 			Interpretation: interp,
-			PublicKey:      me.publicKey,
+			PublicKey:      me.PublicKey,
 			UserSignature:  sig,
 		}, &session)
 		token := session.GetToken()
@@ -200,7 +197,7 @@ func TestServes(t *testing.T) {
 		}
 
 		topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
-		interp, sig = me.sign(topic)
+		interp, sig = me.Sign(topic)
 		var topicRec v1.TopicSigned
 		api.call(http.MethodPost, "/topic", token, &v1.TopicCreateRequest{
 			Content: topic, Interpretation: interp, UserSignature: sig,
@@ -208,7 +205,7 @@ func TestServes(t *testing.T) {
 		topicID := topicRec.GetId()
 
 		prop := &v1.Prop{TopicId: topicID, Type: v1.Prop_Statement, Description: "ranked choice"}
-		interp, sig = me.sign(prop)
+		interp, sig = me.Sign(prop)
 		var propRec v1.PropSigned
 		api.call(http.MethodPost, "/topic/"+topicID+"/prop", token, &v1.PropCreateRequest{
 			TopicId: topicID, Content: prop, Interpretation: interp, UserSignature: sig,
@@ -217,7 +214,7 @@ func TestServes(t *testing.T) {
 
 		votePath := "/topic/" + topicID + "/prop/" + propID + "/vote"
 		vote := &v1.Vote{TopicId: topicID, PropId: propID, UserId: self.GetId(), Position: v1.Vote_For}
-		interp, sig = me.sign(vote)
+		interp, sig = me.Sign(vote)
 		api.call(http.MethodPost, votePath, token, &v1.VoteSetRequest{
 			TopicId: topicID, PropId: propID, Content: vote, Interpretation: interp, UserSignature: sig,
 		}, &v1.VoteSigned{})
@@ -279,46 +276,4 @@ func (c *client) call(method, path, token string, in, out proto.Message) {
 	if err := contract.Unmarshal(got, out); err != nil {
 		c.t.Fatalf("decode %s %s: %v", method, path, err)
 	}
-}
-
-type participant struct {
-	t         *testing.T
-	key       *ecdsa.PrivateKey
-	keyID     string
-	publicKey string // as SignUpRequest.public_key carries it
-}
-
-func newParticipant(t *testing.T) *participant {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	keyID, err := signing.KeyID(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("thumbprint key: %v", err)
-	}
-	publicKey, err := signing.EncodePublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("encode key: %v", err)
-	}
-	return &participant{t: t, key: key, keyID: keyID, publicKey: publicKey}
-}
-
-// sign produces the interpretation and a signature over content, shaped like
-// a user-verified passkey assertion.
-func (p *participant) sign(content proto.Message) (*v1.Interpretation, *v1.Signature) {
-	p.t.Helper()
-	interp := signing.Interpretation(content)
-	at := timestamppb.Now()
-	challenge, err := signing.UserChallenge(content, interp, p.keyID, at)
-	if err != nil {
-		p.t.Fatalf("compute challenge: %v", err)
-	}
-	authData := signing.AuthenticatorData(rpID, signing.FlagUP|signing.FlagUV)
-	assertion, err := signing.Assert(p.key, challenge, authData, signing.ClientData{Type: signing.TypeGet, Origin: origin})
-	if err != nil {
-		p.t.Fatalf("assert: %v", err)
-	}
-	return interp, &v1.Signature{KeyId: p.keyID, Time: at, Assertion: assertion}
 }

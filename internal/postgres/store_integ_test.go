@@ -4,11 +4,9 @@ package postgres_test
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"fmt"
 	"testing"
+	"time"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/signing"
@@ -16,6 +14,7 @@ import (
 	"github.com/metacensus/library-api/go/store/storetest"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+	"github.com/metacensus/service-api-standard/internal/signtest"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -38,22 +37,9 @@ func TestStore_Conformance(t *testing.T) {
 func tamper(t *testing.T, s store.Store, record proto.Message) func() {
 	t.Helper()
 	pool := pgtest.Shared(t)
-	var table, where string
-	var args []any
-	switch r := record.(type) {
-	case *v1.UserSigned:
-		table, where, args = "users", "id = $1", []any{r.GetId()}
-	case *v1.TopicSigned:
-		table, where, args = "topics", "id = $1", []any{r.GetId()}
-	case *v1.PropSigned:
-		table, where, args = "props", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
-	case *v1.PaperSigned:
-		table, where, args = "papers", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
-	case *v1.VoteSigned:
-		c := r.GetContent()
-		table, where, args = "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}
-	default:
-		t.Fatalf("tamper: no table holds %T", record)
+	table, where, args, err := postgres.Held(record)
+	if err != nil || table == "" {
+		t.Fatalf("tamper: no row of %T: %v", record, err)
 	}
 	var doc []byte
 	if err := pool.QueryRow(t.Context(), `SELECT record FROM `+table+` WHERE `+where, args...).Scan(&doc); err != nil {
@@ -103,23 +89,16 @@ func TestStore_NulInContent(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := signing.EncodePublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	userID := store.NewID(store.UserID)
 	user := &v1.UserSigned{Id: userID, Content: &v1.User{Email: "u@example.test"}}
-	user.Interpretation, user.UserSignature = sign(t, key, user.GetContent())
-	if err := s.EnrollUser(ctx, user, pub, "hash"); err != nil {
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
 	}
 
 	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a\x00b"}}
-	topic.Interpretation, topic.UserSignature = sign(t, key, topic.GetContent())
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
 	if err := s.CreateTopic(ctx, userID, topic); store.KindOf(err) != store.InvalidContent {
 		t.Errorf("CreateTopic = %v, want InvalidContent", err)
 	}
@@ -131,17 +110,10 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	ctx := context.Background()
 
 	enroll := func() *v1.UserSigned {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pub, err := signing.EncodePublicKey(&key.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
+		me := signtest.New(t, storetest.RPID, storetest.Origin)
 		user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
-		user.Interpretation, user.UserSignature = sign(t, key, user.GetContent())
-		if err := s.EnrollUser(ctx, user, pub, "hash"); err != nil {
+		user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+		if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 			t.Fatalf("EnrollUser: %v", err)
 		}
 		return user
@@ -160,6 +132,86 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	}
 }
 
+// Removing a removed record changes nothing and keeps the first removal,
+// whether it is passed as read since or as written before.
+func TestStore_RemoveContentTwice(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	recorded := timestamppb.Now()
+
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: recorded, Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: recorded, Content: &v1.Topic{Name: "Elections"}}
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+	prop := &v1.PropSigned{Id: store.NewID(store.PropID), Recorded: recorded,
+		Content: &v1.Prop{TopicId: topic.GetId(), Type: v1.Prop_Statement, Description: "ranked choice"}}
+	prop.Interpretation, prop.UserSignature = me.Sign(prop.GetContent())
+	vote := &v1.VoteSigned{Recorded: recorded,
+		Content: &v1.Vote{TopicId: topic.GetId(), PropId: prop.GetId(), UserId: user.GetId(), Position: v1.Vote_For}}
+	vote.Interpretation, vote.UserSignature = me.Sign(vote.GetContent())
+	publication := &v1.Publication{Id: store.NewID(store.PublicationID), Doi: "10.1200/jco.2018.79.5780"}
+	paper := &v1.PaperSigned{Id: store.NewID(store.PaperID), Recorded: recorded,
+		Content: &v1.Paper{TopicId: topic.GetId(), PublicationId: publication.GetId()}}
+	paper.Interpretation, paper.UserSignature = me.Sign(paper.GetContent())
+
+	uid := user.GetId()
+	for _, err := range []error{
+		s.CreateTopic(ctx, uid, topic),
+		s.CreateProp(ctx, uid, prop),
+		s.SetVote(ctx, uid, vote),
+		postgres.NewUnsigned(pool).CreatePublication(ctx, publication),
+		s.CreatePaper(ctx, uid, paper),
+	} {
+		if err != nil {
+			t.Fatalf("create: %v", err)
+		}
+	}
+
+	tests := []struct {
+		name   string
+		record proto.Message
+		read   func() (proto.Message, error)
+	}{
+		{"success - a user", user, func() (proto.Message, error) { return s.GetUser(ctx, user.GetId()) }},
+		{"success - a topic", topic, func() (proto.Message, error) { return s.GetTopic(ctx, topic.GetId()) }},
+		{"success - a prop", prop, func() (proto.Message, error) { return s.GetProp(ctx, topic.GetId(), prop.GetId()) }},
+		{"success - a vote", vote, func() (proto.Message, error) {
+			votes, err := s.ListVotes(ctx, topic.GetId(), prop.GetId())
+			if err != nil || len(votes) != 1 {
+				return nil, fmt.Errorf("votes = %d, %v", len(votes), err)
+			}
+			return votes[0], nil
+		}},
+		{"success - a paper", paper, func() (proto.Message, error) { return s.GetPaper(ctx, topic.GetId(), paper.GetId()) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first := &v1.Removal{UserId: uid, Recorded: timestamppb.New(time.Unix(1_700_000_100, 0))}
+			if err := s.RemoveContent(ctx, tt.record, first); err != nil {
+				t.Fatalf("first RemoveContent: %v", err)
+			}
+			removed, err := tt.read()
+			if err != nil {
+				t.Fatalf("read after removal: %v", err)
+			}
+			for name, again := range map[string]proto.Message{"as read after removal": removed, "as written": tt.record} {
+				later := &v1.Removal{UserId: uid, Recorded: timestamppb.New(time.Unix(1_700_000_200, 0))}
+				if err := s.RemoveContent(ctx, again, later); err != nil {
+					t.Errorf("RemoveContent %s = %v, want nil", name, err)
+				}
+				if got, err := tt.read(); err != nil || !proto.Equal(got, removed) {
+					t.Errorf("after RemoveContent %s: read = %v, %v, want %v", name, got, err, removed)
+				}
+			}
+		})
+	}
+}
+
 func TestStore_ClosedPool(t *testing.T) {
 	pool := pgtest.Fresh(t)
 	s := postgres.New(pool, policy)
@@ -168,24 +220,4 @@ func TestStore_ClosedPool(t *testing.T) {
 	if _, err := s.ListTopics(context.Background()); store.KindOf(err) != store.Unavailable {
 		t.Errorf("ListTopics = %v, want Unavailable", err)
 	}
-}
-
-func sign(t *testing.T, key *ecdsa.PrivateKey, content proto.Message) (*v1.Interpretation, *v1.Signature) {
-	t.Helper()
-	keyID, err := signing.KeyID(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interp := signing.Interpretation(content)
-	at := timestamppb.Now()
-	challenge, err := signing.UserChallenge(content, interp, keyID, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authData := signing.AuthenticatorData(storetest.RPID, signing.FlagUP|signing.FlagUV)
-	assertion, err := signing.Assert(key, challenge, authData, signing.ClientData{Type: signing.TypeGet, Origin: storetest.Origin})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return interp, &v1.Signature{KeyId: keyID, Time: at, Assertion: assertion}
 }

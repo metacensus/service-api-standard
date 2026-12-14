@@ -54,9 +54,7 @@ func run(logger *slog.Logger) int {
 	return 0
 }
 
-// serviceConfig is what the process serves: signed records through Store,
-// which verifies their signatures, and the records no member signs through
-// Unsigned. A test completes it with a Resolver.
+// serviceConfig is what the process serves; a test adds a Resolver.
 func serviceConfig(pool *pgxpool.Pool, cfg *config.Config) service.Config {
 	return service.Config{
 		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
