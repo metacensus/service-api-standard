@@ -1,4 +1,4 @@
-// Package postgres is store.Store over Postgres; see AGENTS.md, "Storage".
+// Package postgres is store.Store and store.Unsigned over Postgres; see AGENTS.md, "Storage".
 package postgres
 
 import (

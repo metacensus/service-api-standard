@@ -45,16 +45,23 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
-	handlers := service.New(service.Config{
-		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
-		Unsigned: postgres.NewUnsigned(pool),
-	})
+	handlers := service.New(serviceConfig(pool, cfg))
 	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
 	logger.Info("stopped cleanly", slog.String("event", "stopped"))
 	return 0
+}
+
+// serviceConfig is what the process serves: signed records through Store,
+// which verifies their signatures, and the records no member signs through
+// Unsigned. A test completes it with a Resolver.
+func serviceConfig(pool *pgxpool.Pool, cfg *config.Config) service.Config {
+	return service.Config{
+		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
+		Unsigned: postgres.NewUnsigned(pool),
+	}
 }
 
 func openDatabase(ctx context.Context, url string) (*pgxpool.Pool, error) {
