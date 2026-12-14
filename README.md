@@ -16,6 +16,7 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | `DATABASE_URL` | — | Required. A Postgres connection string; it carries the password. |
 | `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. |
 | `NCBI_API_KEY` | — | Optional. An NCBI key raises PubMed's rate for resolving and searching publications from 3 to 10 requests a second; it is a secret. |
+| `REVIEW_SEED` | — | Optional: `dpyd` loads CPIC's DPYD review methodology at boot, and, once the topic "DPYD genotype-guided 5-FU" exists, one evidence question for each of its Statement props. Neither has a write route, so this is their only write path; a boot before the topic is seeded skips the questions, and the next boot loads them. Idempotent. |
 | `PORT` | `3001` | |
 
 The service refuses to start on invalid configuration, an unreachable database or a failed migration. Migrations run at boot.

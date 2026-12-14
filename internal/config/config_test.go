@@ -35,6 +35,16 @@ func TestLoad(t *testing.T) {
 			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, NCBIAPIKey: "k"},
 		},
 		{
+			name:     "success - review seed is trimmed",
+			override: map[string]string{"REVIEW_SEED": " dpyd "},
+			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeed: "dpyd"},
+		},
+		{
+			name:         "error - review seed unknown",
+			override:     map[string]string{"REVIEW_SEED": "nope"},
+			wantProblems: []string{`REVIEW_SEED must be one of [dpyd] or empty (got "nope")`},
+		},
+		{
 			name:         "error - database url blank",
 			override:     map[string]string{"DATABASE_URL": "  "},
 			wantProblems: []string{"DATABASE_URL is required"},
