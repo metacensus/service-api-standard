@@ -44,9 +44,53 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	s.api.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix})
+	// The runtime admits the widest body; bodyCaps holds every other route to
+	// its own. PathValue is named because bodyCaps hides the StdMux.
+	s.api.Register(bodyCaps{apiserver.StdMux{ServeMux: mux}}, &apiserver.Runtime{
+		Prefix:       routes.Prefix,
+		MaxBodyBytes: runBodyBytes,
+		PathValue:    apiserver.StdPathValue,
+	})
 
 	return s.requestLogger(s.recoverPanic(mux))
+}
+
+// runBodyBytes caps the body of a run write that carries a paper's records: a
+// Result, Vocabulary or ReviewSet of a real extraction run runs to megabytes.
+const runBodyBytes = 8 << 20
+
+// wideBodies are the routes runBodyBytes admits.
+var wideBodies = map[string]bool{"CreateResult": true, "CreateVocabulary": true, "CreateReviewSet": true}
+
+// bodyCaps holds every route but wideBodies to the body the runtime's defaults
+// admit, CreatePublicationFile's file included.
+type bodyCaps struct{ inner apiserver.Mux }
+
+// capOf is each route's body cap below runBodyBytes, by "METHOD pattern".
+var capOf = func() map[string]int64 {
+	caps := map[string]int64{}
+	for _, r := range routes.Routes {
+		if r.Body == "" || wideBodies[r.RPC] {
+			continue
+		}
+		limit := apiserver.DefaultMaxBodyBytes
+		if r.RPC == "CreatePublicationFile" {
+			limit += (apiserver.DefaultMaxFileBytes + 2) / 3 * 4 // the file, in base64
+		}
+		caps[r.Method+" "+r.Prefix+r.Path] = limit
+	}
+	return caps
+}()
+
+func (m bodyCaps) Method(method, pattern string, handler http.Handler) {
+	if limit, ok := capOf[method+" "+pattern]; ok {
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			next.ServeHTTP(w, r)
+		})
+	}
+	m.inner.Method(method, pattern, handler)
 }
 
 // statusRecorder remembers the status and size a handler wrote, for the log.

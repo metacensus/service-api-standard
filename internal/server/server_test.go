@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -177,5 +178,44 @@ func TestServer_Run(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after the request finished")
+	}
+}
+
+// runs mounts the run routes over no store, so a body that fits reaches the
+// handler and answers 501.
+type runs struct {
+	apiserver.UnimplementedRunRoutes
+}
+
+func (runs) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
+	apiserver.RegisterRunRoutes(mux, rt, runs{})
+}
+
+func TestServer_BodyCaps(t *testing.T) {
+	run := routes.Prefix + "/topic/topc:1/run"
+	tests := []struct {
+		name       string
+		path       string
+		size       int
+		wantStatus int
+	}{
+		{name: "success - a run write takes 2 MiB", path: run + "/run:1/result", size: 2 << 20, wantStatus: http.StatusNotImplemented},
+		{name: "success - a run write takes 8 MiB", path: run + "/run:1/review-set", size: runBodyBytes, wantStatus: http.StatusNotImplemented},
+		{name: "error - a run write over 8 MiB is 413", path: run + "/run:1/vocabulary", size: runBodyBytes + 1, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "success - any other route takes 1 MiB", path: run, size: 1 << 20, wantStatus: http.StatusNotImplemented},
+		{name: "error - any other route over 1 MiB is 413", path: run, size: 1<<20 + 1, wantStatus: http.StatusRequestEntityTooLarge},
+	}
+	h := New(0, runs{}, slog.New(slog.DiscardHandler)).Handler()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Whitespace pads a valid empty message to size.
+			body := "{" + strings.Repeat(" ", tt.size-2) + "}"
+			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Errorf("POST %s of %d bytes = %d, want %d: %s", tt.path, tt.size, rec.Code, tt.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }
