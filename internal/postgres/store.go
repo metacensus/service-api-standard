@@ -175,9 +175,13 @@ func (s *Store) SetVote(ctx context.Context, callerID string, record *v1.VoteSig
 			return err
 		}
 		c := record.GetContent()
-		_, err := tx.Exec(ctx, `INSERT INTO votes (topic_id, prop_id, user_id, record) VALUES ($1, $2, $3, $4)
-			ON CONFLICT (topic_id, prop_id, user_id) DO UPDATE SET record = excluded.record`,
+		tag, err := tx.Exec(ctx, `INSERT INTO votes (topic_id, prop_id, user_id, record) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (topic_id, prop_id, user_id) DO UPDATE SET record = excluded.record
+			WHERE votes.record->'removal' IS NULL`,
 			c.GetTopicId(), c.GetPropId(), c.GetUserId(), doc)
+		if err == nil && tag.RowsAffected() == 0 {
+			return store.AlreadyExists
+		}
 		return err
 	})
 }
