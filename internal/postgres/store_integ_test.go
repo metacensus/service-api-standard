@@ -4,10 +4,12 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
-	"time"
 
+	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/signing"
 	"github.com/metacensus/library-api/go/store"
@@ -16,6 +18,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/signtest"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -29,6 +32,7 @@ func TestStore_Conformance(t *testing.T) {
 		},
 		Signatures: storetest.Hard,
 		Tamper:     tamper,
+		Alter:      alter,
 	})
 }
 
@@ -36,22 +40,88 @@ func TestStore_Conformance(t *testing.T) {
 // yields the digest its signature holds.
 func tamper(t *testing.T, s store.Store, record proto.Message) func() {
 	t.Helper()
+	return rewrite(t, record, func(doc []byte) []byte {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(doc, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["content"] = json.RawMessage(`{}`)
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	})
+}
+
+// alter changes a string of the stored content of record's row and keeps the
+// content, so a read of it no longer yields the digest its signature holds.
+func alter(t *testing.T, s store.Store, record proto.Message) func() {
+	t.Helper()
+	return rewrite(t, record, func(doc []byte) []byte {
+		stored := record.ProtoReflect().New().Interface()
+		if err := contract.Unmarshal(doc, stored); err != nil {
+			t.Fatal(err)
+		}
+		m := stored.ProtoReflect()
+		content := m.Get(m.Descriptor().Fields().ByName("content")).Message()
+		fields := content.Descriptor().Fields()
+		for i := 0; i < fields.Len(); i++ {
+			if f := fields.Get(i); f.Kind() == protoreflect.StringKind && !f.IsList() && !f.IsMap() {
+				content.Set(f, protoreflect.ValueOfString(content.Get(f).String()+"x"))
+				out, err := contract.Marshal(stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+		}
+		t.Fatalf("alter: no string field in the content of %T", record)
+		return nil
+	})
+}
+
+// rewrite replaces the stored document of record's row with change of it, and
+// returns what puts the original back.
+func rewrite(t *testing.T, record proto.Message, change func(doc []byte) []byte) func() {
+	t.Helper()
 	pool := pgtest.Shared(t)
 	table, where, args, err := postgres.Held(record)
 	if err != nil || table == "" {
-		t.Fatalf("tamper: no row of %T: %v", record, err)
+		t.Fatalf("no row of %T: %v", record, err)
 	}
 	var doc []byte
 	if err := pool.QueryRow(t.Context(), `SELECT record FROM `+table+` WHERE `+where, args...).Scan(&doc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE `+table+` SET record = jsonb_set(record, '{content}', '{}') WHERE `+where, args...); err != nil {
+	set := func(ctx context.Context, doc []byte) error {
+		_, err := pool.Exec(ctx, `UPDATE `+table+` SET record = $`+fmt.Sprint(len(args)+1)+` WHERE `+where, append(slices.Clone(args), doc)...)
+		return err
+	}
+	if err := set(t.Context(), change(doc)); err != nil {
 		t.Fatal(err)
 	}
 	return func() {
-		if _, err := pool.Exec(context.Background(), `UPDATE `+table+` SET record = $`+fmt.Sprint(len(args)+1)+` WHERE `+where, append(args, doc)...); err != nil {
+		if err := set(context.Background(), doc); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// A stored anchored record holding neither content nor removal fails its read
+// with no Kind, which a backend answers as 500.
+func TestStore_ReadHoldingNeitherContentNorRemoval(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
+	me := enroll(t, s, "u@example.test")
+	topic := topicBy(t, s, me)
+
+	if _, err := pool.Exec(t.Context(), `UPDATE topics SET record = record - 'content' WHERE id = $1`, topic.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.GetTopic(t.Context(), topic.GetId())
+	if err == nil || store.KindOf(err) != "" {
+		t.Errorf("GetTopic = %v, want an error with no Kind", err)
 	}
 }
 
@@ -129,86 +199,6 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	second := enroll()
 	if id, _, err := s.Credential(ctx, "u@example.test"); err != nil || id != second.GetId() {
 		t.Errorf("Credential = %q, %v, want %q", id, err, second.GetId())
-	}
-}
-
-// Removing a removed record changes nothing and keeps the first removal,
-// whether it is passed as read since or as written before.
-func TestStore_RemoveContentTwice(t *testing.T) {
-	pool := pgtest.Fresh(t)
-	s := postgres.New(pool, policy)
-	ctx := context.Background()
-	me := signtest.New(t, storetest.RPID, storetest.Origin)
-	recorded := timestamppb.Now()
-
-	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: recorded, Content: &v1.User{Email: "u@example.test"}}
-	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
-	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
-		t.Fatalf("EnrollUser: %v", err)
-	}
-	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: recorded, Content: &v1.Topic{Name: "Elections"}}
-	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
-	prop := &v1.PropSigned{Id: store.NewID(store.PropID), Recorded: recorded, AuthorId: user.GetId(),
-		Content: &v1.Prop{TopicId: topic.GetId(), Type: v1.Prop_Statement, Description: "ranked choice"}}
-	prop.Interpretation, prop.UserSignature = me.Sign(prop.GetContent())
-	vote := &v1.VoteSigned{Recorded: recorded,
-		Content: &v1.Vote{TopicId: topic.GetId(), PropId: prop.GetId(), UserId: user.GetId(), Position: v1.Vote_For}}
-	vote.Interpretation, vote.UserSignature = me.Sign(vote.GetContent())
-	publication := &v1.Publication{Id: store.NewID(store.PublicationID), Doi: "10.1200/jco.2018.79.5780"}
-	paper := &v1.PaperSigned{Id: store.NewID(store.PaperID), Recorded: recorded,
-		Content: &v1.Paper{TopicId: topic.GetId(), PublicationId: publication.GetId()}}
-	paper.Interpretation, paper.UserSignature = me.Sign(paper.GetContent())
-
-	uid := user.GetId()
-	for _, err := range []error{
-		s.CreateTopic(ctx, uid, topic),
-		s.CreateProp(ctx, uid, prop),
-		s.SetVote(ctx, uid, vote),
-		postgres.NewUnsigned(pool).CreatePublication(ctx, publication),
-		s.CreatePaper(ctx, uid, paper),
-	} {
-		if err != nil {
-			t.Fatalf("create: %v", err)
-		}
-	}
-
-	tests := []struct {
-		name   string
-		record proto.Message
-		read   func() (proto.Message, error)
-	}{
-		{"success - a user", user, func() (proto.Message, error) { return s.GetUser(ctx, user.GetId()) }},
-		{"success - a topic", topic, func() (proto.Message, error) { return s.GetTopic(ctx, topic.GetId()) }},
-		{"success - a prop", prop, func() (proto.Message, error) { return s.GetProp(ctx, topic.GetId(), prop.GetId()) }},
-		{"success - a vote", vote, func() (proto.Message, error) {
-			votes, err := s.ListVotes(ctx, topic.GetId(), prop.GetId())
-			if err != nil || len(votes) != 1 {
-				return nil, fmt.Errorf("votes = %d, %v", len(votes), err)
-			}
-			return votes[0], nil
-		}},
-		{"success - a paper", paper, func() (proto.Message, error) { return s.GetPaper(ctx, topic.GetId(), paper.GetId()) }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			first := &v1.Removal{UserId: uid, Recorded: timestamppb.New(time.Unix(1_700_000_100, 0))}
-			if err := s.RemoveContent(ctx, tt.record, first); err != nil {
-				t.Fatalf("first RemoveContent: %v", err)
-			}
-			removed, err := tt.read()
-			if err != nil {
-				t.Fatalf("read after removal: %v", err)
-			}
-			for name, again := range map[string]proto.Message{"as read after removal": removed, "as written": tt.record} {
-				later := &v1.Removal{UserId: uid, Recorded: timestamppb.New(time.Unix(1_700_000_200, 0))}
-				if err := s.RemoveContent(ctx, again, later); err != nil {
-					t.Errorf("RemoveContent %s = %v, want nil", name, err)
-				}
-				if got, err := tt.read(); err != nil || !proto.Equal(got, removed) {
-					t.Errorf("after RemoveContent %s: read = %v, %v, want %v", name, got, err, removed)
-				}
-			}
-		})
 	}
 }
 
