@@ -54,6 +54,16 @@ func (r *Runs) ListResults(ctx context.Context, topicID, runID, paperID string) 
 		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.paper_id = $3) ORDER BY x.seq`, runID, topicID, paperID)
 }
 
+// ListResultSummaries builds each summary in the query, counting a result's
+// rows with jsonb_array_length and never returning them.
+func (r *Runs) ListResultSummaries(ctx context.Context, topicID, runID, paperID string) ([]*v1.ResultSummary, error) {
+	return many(ctx, r.pool, "ListResultSummaries", func() *v1.ResultSummary { return &v1.ResultSummary{} },
+		`SELECT jsonb_strip_nulls(jsonb_build_object('id', x.record->'id', 'recorded', x.record->'recorded', 'paperId', x.record->'paperId',
+			'schemaVersion', x.record->'schemaVersion', 'rows', jsonb_array_length(COALESCE(x.record->'rows', '[]'::jsonb))))
+		FROM run_results x JOIN runs ON runs.id = x.run_id
+		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.paper_id = $3) ORDER BY x.seq`, runID, topicID, paperID)
+}
+
 func (r *Runs) CreateVocabulary(ctx context.Context, record *v1.Vocabulary) error {
 	return r.write(ctx, "CreateVocabulary", record.GetTopicId(), record.GetRunId(), record,
 		`INSERT INTO run_vocabularies (id, run_id, name, record) VALUES ($1, $2, $3, $4)`, record.GetId(), record.GetRunId(), record.GetName())
