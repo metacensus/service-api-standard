@@ -200,3 +200,50 @@ func TestAnalyses_HoldsCell(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalyses_SessionReaches(t *testing.T) {
+	ctx := t.Context()
+	as := postgres.NewAnalyses(pgtest.Shared(t))
+	topicID, runID := store.NewID(store.TopicID), store.NewID(store.RunID)
+	spec := func(open bool) string {
+		id := store.NewID(store.AnalysisSpecID)
+		if err := as.CreateAnalysisSpec(ctx, &v1.AnalysisSpec{Id: id, TopicId: topicID, Revision: 1, Sandbox: v1.AnalysisSandbox_StatsPython,
+			Selection: &v1.AnalysisSelection{RunId: runID}}); err != nil {
+			t.Fatal(err)
+		}
+		if open {
+			if err := as.SendAnalysisMessage(ctx, &v1.AnalysisMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	opened, closed := spec(true), spec(false)
+	if err := as.SetAnalysisConfirmation(ctx, &v1.AnalysisConfirmation{TopicId: topicID, AnalysisSpecId: opened, Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	analysisID := store.NewID(store.AnalysisID)
+	if err := as.CreateAnalysis(ctx, &v1.Analysis{Id: analysisID, TopicId: topicID, AnalysisSpecId: opened, SpecRevision: 1, Status: v1.Analysis_Running}, "runner"); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name                         string
+		topicID, spec, analysis, run string
+		want                         bool
+	}{
+		{"a spec whose session opened", topicID, opened, "", "", true},
+		{"a spec with no session", topicID, closed, "", "", false},
+		{"an opened spec, from another topic", store.NewID(store.TopicID), opened, "", "", false},
+		{"an opened spec's analysis", topicID, "", analysisID, "", true},
+		{"an unknown analysis", topicID, "", store.NewID(store.AnalysisID), "", false},
+		{"the run an opened spec reads", topicID, "", "", runID, true},
+		{"another run", topicID, "", "", store.NewID(store.RunID), false},
+		{"nothing named", topicID, "", "", "", false},
+	}
+	for _, tc := range cases {
+		got, err := as.SessionReaches(ctx, tc.topicID, tc.spec, tc.analysis, tc.run)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: SessionReaches = %v, %v, want %v", tc.name, got, err, tc.want)
+		}
+	}
+}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -20,6 +21,7 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -28,6 +30,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
 	"github.com/metacensus/service-api-standard/internal/signtest"
+	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
 const (
@@ -76,7 +79,7 @@ func TestServiceConfig(t *testing.T) {
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, "", nil), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -300,6 +303,92 @@ func TestServiceConfig(t *testing.T) {
 
 	t.Run("error - a missing signature is refused", func(t *testing.T) {
 		call(t, ts, "/topic", token, create(signing.Interpretation(topic), nil), http.StatusBadRequest, nil)
+	})
+}
+
+// reviewer authenticates workerToken as the stats agent and refuses the rest.
+type reviewer struct{}
+
+func (reviewer) Review(_ context.Context, token string) (string, error) {
+	if token == workerToken {
+		return statsAgent, nil
+	}
+	return "", worker.ErrRefused
+}
+
+const (
+	statsAgent = "system:serviceaccount:staging:stats-agent"
+	// workerToken is JWT-shaped, as a projected token is.
+	workerToken = "h.worker.s"
+)
+
+// The worker bound to every spec's session reads the conversation and
+// replies, and reaches nothing its binding does not name.
+func TestWorkerAdmission(t *testing.T) {
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	cfg.BcryptCost = bcrypt.MinCost
+	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, reviewer{}), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@worker.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{
+		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+	}, http.StatusOK, &session)
+	token := session.GetToken()
+	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
+	interp, sig = me.Sign(topic)
+	var held v1.TopicSigned
+	call(t, ts, "/topic", token, &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}, http.StatusOK, &held)
+	topicPath := "/topic/" + url.PathEscape(held.GetId())
+	in := func(field string) *v1.AnalysisFilter {
+		return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+	}
+	var spec v1.AnalysisSpec
+	call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+		Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+	}}, http.StatusOK, &spec)
+	specPath := topicPath + "/analysis-spec/" + url.PathEscape(spec.GetId())
+	call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "why?"}, http.StatusOK, nil)
+
+	t.Run("success - the worker reads the conversation and the spec", func(t *testing.T) {
+		var listed v1.AnalysisMessageList
+		call(t, ts, specPath+"/message", workerToken, nil, http.StatusOK, &listed)
+		if len(listed.GetItems()) != 1 {
+			t.Errorf("listed = %v, want the member's message", &listed)
+		}
+		call(t, ts, specPath, workerToken, nil, http.StatusOK, &v1.AnalysisSpec{})
+	})
+
+	t.Run("success - the worker's reply is the agent's", func(t *testing.T) {
+		var reply v1.AnalysisMessage
+		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
+		if reply.GetSeq() != 2 || reply.GetRole() != v1.AnalysisMessage_Agent || reply.GetUserId() != "" {
+			t.Errorf("reply = %v, want seq 2 from the agent, naming no user", &reply)
+		}
+	})
+
+	t.Run("error - the worker outside its binding", func(t *testing.T) {
+		var closed v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &closed)
+		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(closed.GetId())+"/message", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/run/"+url.PathEscape(store.NewID(store.RunID))+"/result", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/analysis-spec", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/run", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, "/self", workerToken, nil, http.StatusUnauthorized, nil)
+	})
+
+	t.Run("error - a token the review refuses", func(t *testing.T) {
+		call(t, ts, specPath+"/message", "h.forged.s", nil, http.StatusUnauthorized, nil)
+	})
+
+	t.Run("error - a member's reply", func(t *testing.T) {
+		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "posing"}, http.StatusForbidden, nil)
 	})
 }
 

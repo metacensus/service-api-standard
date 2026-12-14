@@ -5,6 +5,7 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,12 @@ type Config struct {
 	RateLimitDisabled bool
 	// EveryUserMember makes every signed-in user a member of every topic. Staging only.
 	EveryUserMember bool
+	// AnalysisWorker is the service account bound to every spec's session,
+	// "system:serviceaccount:<namespace>:<name>"; empty admits no worker.
+	AnalysisWorker string
+	// AnalysisWorkerAudience is the audience the worker's projected token is
+	// minted for; set exactly when AnalysisWorker is.
+	AnalysisWorkerAudience string
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -105,11 +112,27 @@ func Load(getenv func(string) string) (*Config, error) {
 		everyMember = b
 	}
 
+	worker := strings.TrimSpace(getenv("ANALYSIS_WORKER"))
+	audience := strings.TrimSpace(getenv("ANALYSIS_WORKER_AUDIENCE"))
+	switch {
+	case worker != "" && !serviceAccount.MatchString(worker):
+		problems = append(problems, "ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "+strconv.Quote(worker)+")")
+	case (worker == "") != (audience == ""):
+		problems = append(problems, "ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all")
+	case strings.HasPrefix(audience, "https://kubernetes.default.svc"):
+		// Every pod's automounted token carries the API server's audience.
+		problems = append(problems, "ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's")
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
+
+// serviceAccount is a Kubernetes service account's username: a namespace and
+// a name, each a DNS label or subdomain.
+var serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
 
 func isOrigin(s string) bool {
 	u, err := url.Parse(s)
