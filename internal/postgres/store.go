@@ -30,7 +30,7 @@ type Store struct {
 type Option func(*Store)
 
 // EveryUserMember makes ListMembers and GetMember treat every enrolled user as a
-// member of every topic, joined when the topic was recorded. It is for staging
+// member of every topic, ListMemberTopics included, joined when the topic was recorded. It is for staging
 // only, until membership is recorded (metacensus/library-api#132).
 func EveryUserMember() Option { return func(s *Store) { s.everyUserMember = true } }
 
@@ -113,6 +113,10 @@ func (s *Store) ListTopics(ctx context.Context) ([]*v1.TopicSigned, error) {
 }
 
 func (s *Store) ListMemberTopics(ctx context.Context, userID string) ([]*v1.TopicSigned, error) {
+	if s.everyUserMember {
+		return many(ctx, s.pool, "ListMemberTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} },
+			`SELECT t.record FROM topics t WHERE EXISTS (SELECT 1 FROM users WHERE id = $1 AND email IS NOT NULL) ORDER BY t.id`, userID)
+	}
 	return many(ctx, s.pool, "ListMemberTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} },
 		`SELECT t.record FROM topics t JOIN user_keys k ON k.key_id = t.record #>> '{userSignature,keyId}'
 		WHERE k.user_id = $1 ORDER BY t.id`, userID)
@@ -151,7 +155,7 @@ func (s *Store) ListMembers(ctx context.Context, topicID string) ([]*v1.Member, 
 
 // allUsersAsMembers lists every enrolled user as joined when the topic was recorded.
 func (s *Store) allUsersAsMembers(ctx context.Context, op string, author *v1.Member) ([]*v1.Member, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id FROM users ORDER BY id`)
+	rows, err := s.pool.Query(ctx, `SELECT id FROM users WHERE email IS NOT NULL ORDER BY id`)
 	if err != nil {
 		return nil, fail(op, err)
 	}
@@ -176,7 +180,7 @@ func (s *Store) GetMember(ctx context.Context, topicID, userID string) (*v1.Memb
 	}
 	if s.everyUserMember {
 		var exists bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND email IS NOT NULL)`, userID).Scan(&exists); err != nil {
 			return nil, fail("GetMember", err)
 		}
 		if exists {

@@ -55,7 +55,7 @@ func run(logger *slog.Logger) int {
 	defer pool.Close()
 
 	if cfg.EveryUserMember {
-		logger.Warn("EVERY_USER_MEMBER is on: every signed-in user is a member of every topic; staging only, never production",
+		logger.Warn("EVERY_USER_MEMBER is on: every enrolled user is a member of every topic; staging only, never production",
 			slog.String("event", "every_user_member"))
 	}
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)

@@ -202,7 +202,20 @@ func TestStore_EveryUserMember(t *testing.T) {
 		t.Errorf("GetMember(missing topic) = %v, want NotFound", err)
 	}
 
+	if got, err := s.ListMemberTopics(ctx, bob.id); err != nil || len(got) != 1 || got[0].GetId() != adas.GetId() {
+		t.Errorf("ListMemberTopics(Bob) = %v, %v, want Ada's topic", got, err)
+	}
+	if got, err := s.ListMemberTopics(ctx, "user:unknown"); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("ListMemberTopics(unknown) = %v, %v, want empty", got, err)
+	}
+
 	off := postgres.New(pool, policy)
+	if got, err := off.ListMembers(ctx, adas.GetId()); err != nil || len(got) != 1 || got[0].GetId() != ada.id {
+		t.Errorf("ListMembers with the flag off = %v, %v, want Ada alone", got, err)
+	}
+	if got, err := off.ListMemberTopics(ctx, bob.id); err != nil || len(got) != 0 {
+		t.Errorf("ListMemberTopics(Bob) with the flag off = %v, %v, want none", got, err)
+	}
 	if _, err := off.GetMember(ctx, adas.GetId(), bob.id); store.KindOf(err) != store.NotFound {
 		t.Errorf("GetMember(Bob) with the flag off = %v, want NotFound", err)
 	}
