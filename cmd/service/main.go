@@ -80,10 +80,13 @@ func run(logger *slog.Logger) int {
 	}
 	var agent analysis.Agent
 	if cfg.TemporalAddress != "" {
-		if agent, err = stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger); err != nil {
+		sessions, err := stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger)
+		if err != nil {
 			logger.Error("refusing to start", slog.String("error", err.Error()))
 			return 1
 		}
+		defer sessions.Close()
+		agent = sessions
 	}
 	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, reviewer, agent, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))

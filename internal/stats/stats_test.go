@@ -3,6 +3,7 @@ package stats
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -64,4 +65,13 @@ func TestSessions_Wake(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Dial connects on the first wake, so nothing listening is no error at start.
+func TestDial_NeedsNoConnection(t *testing.T) {
+	s, err := Dial("127.0.0.1:1", "app-staging", "stats", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("Dial with nothing listening = %v, want a client", err)
+	}
+	s.Close()
 }

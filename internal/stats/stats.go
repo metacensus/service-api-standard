@@ -37,6 +37,15 @@ type Starter interface {
 type Sessions struct {
 	Starter   Starter
 	TaskQueue string
+	// close releases the client Dial made.
+	close func()
+}
+
+// Close releases the client Dial made; a no-op otherwise.
+func (s *Sessions) Close() {
+	if s.close != nil {
+		s.close()
+	}
 }
 
 // Dial is Sessions over a lazy client of the namespace at address, in
@@ -51,7 +60,7 @@ func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Sessions,
 	if err != nil {
 		return nil, fmt.Errorf("stats: temporal client: %w", err)
 	}
-	return &Sessions{Starter: c, TaskQueue: taskQueue}, nil
+	return &Sessions{Starter: c, TaskQueue: taskQueue, close: c.Close}, nil
 }
 
 // Wake signal-with-starts the session of record's spec. The workflow's
