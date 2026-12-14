@@ -308,8 +308,14 @@ func verify[C proto.Message](s *Store, op string, pub *ecdsa.PublicKey, record s
 	return nil
 }
 
+// queryer is what a pool and a transaction share.
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // one returns the single record sql selects, or store.NotFound.
-func one[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, m M, sql string, args ...any) (M, error) {
+func one[M proto.Message](ctx context.Context, pool queryer, op string, m M, sql string, args ...any) (M, error) {
 	var doc []byte
 	if err := pool.QueryRow(ctx, sql, args...).Scan(&doc); err != nil {
 		return m, fail(op, err)
@@ -318,7 +324,7 @@ func one[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, m 
 }
 
 // many returns every record sql selects, never nil.
-func many[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, newM func() M, sql string, args ...any) ([]M, error) {
+func many[M proto.Message](ctx context.Context, pool queryer, op string, newM func() M, sql string, args ...any) ([]M, error) {
 	rows, err := pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fail(op, err)
