@@ -1,0 +1,128 @@
+package postgres
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/contract"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/store"
+	"google.golang.org/protobuf/proto"
+)
+
+// Runs is store.Runs over Postgres: a table per record, each row written once.
+type Runs struct {
+	pool *pgxpool.Pool
+}
+
+var _ store.Runs = (*Runs)(nil)
+
+// NewRuns returns a Runs over pool; Migrate must already have run.
+func NewRuns(pool *pgxpool.Pool) *Runs { return &Runs{pool: pool} }
+
+func (r *Runs) CreateRun(ctx context.Context, record *v1.Run) error {
+	const op = "CreateRun"
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	_, err = r.pool.Exec(ctx, `INSERT INTO runs (id, topic_id, record) VALUES ($1, $2, $3)`, record.GetId(), record.GetTopicId(), doc)
+	return fail(op, err)
+}
+
+func (r *Runs) GetRun(ctx context.Context, topicID, runID string) (*v1.Run, error) {
+	return one(ctx, r.pool, "GetRun", &v1.Run{}, `SELECT record FROM runs WHERE id = $1 AND topic_id = $2`, runID, topicID)
+}
+
+func (r *Runs) ListRuns(ctx context.Context, topicID string) ([]*v1.Run, error) {
+	return many(ctx, r.pool, "ListRuns", func() *v1.Run { return &v1.Run{} }, `SELECT record FROM runs WHERE topic_id = $1 ORDER BY seq`, topicID)
+}
+
+func (r *Runs) CreateResult(ctx context.Context, record *v1.Result) error {
+	return r.write(ctx, "CreateResult", record.GetTopicId(), record.GetRunId(), record,
+		`INSERT INTO run_results (id, run_id, paper_id, record) VALUES ($1, $2, $3, $4)`, record.GetId(), record.GetRunId(), record.GetPaperId())
+}
+
+func (r *Runs) GetResult(ctx context.Context, topicID, runID, resultID string) (*v1.Result, error) {
+	return one(ctx, r.pool, "GetResult", &v1.Result{}, `SELECT x.record FROM run_results x JOIN runs ON runs.id = x.run_id
+		WHERE x.id = $1 AND x.run_id = $2 AND runs.topic_id = $3`, resultID, runID, topicID)
+}
+
+func (r *Runs) ListResults(ctx context.Context, topicID, runID, paperID string) ([]*v1.Result, error) {
+	return many(ctx, r.pool, "ListResults", func() *v1.Result { return &v1.Result{} }, `SELECT x.record FROM run_results x JOIN runs ON runs.id = x.run_id
+		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.paper_id = $3) ORDER BY x.seq`, runID, topicID, paperID)
+}
+
+func (r *Runs) CreateVocabulary(ctx context.Context, record *v1.Vocabulary) error {
+	return r.write(ctx, "CreateVocabulary", record.GetTopicId(), record.GetRunId(), record,
+		`INSERT INTO run_vocabularies (id, run_id, name, record) VALUES ($1, $2, $3, $4)`, record.GetId(), record.GetRunId(), record.GetName())
+}
+
+func (r *Runs) ListVocabularies(ctx context.Context, topicID, runID, name string) ([]*v1.Vocabulary, error) {
+	return many(ctx, r.pool, "ListVocabularies", func() *v1.Vocabulary { return &v1.Vocabulary{} }, `SELECT x.record FROM run_vocabularies x JOIN runs ON runs.id = x.run_id
+		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.name = $3) ORDER BY x.seq`, runID, topicID, name)
+}
+
+func (r *Runs) CreateReviewSet(ctx context.Context, record *v1.ReviewSet) error {
+	return r.write(ctx, "CreateReviewSet", record.GetTopicId(), record.GetRunId(), record,
+		`INSERT INTO run_review_sets (id, run_id, paper_id, record) VALUES ($1, $2, $3, $4)`, record.GetId(), record.GetRunId(), record.GetPaperId())
+}
+
+func (r *Runs) ListReviewSets(ctx context.Context, topicID, runID, paperID string) ([]*v1.ReviewSet, error) {
+	return many(ctx, r.pool, "ListReviewSets", func() *v1.ReviewSet { return &v1.ReviewSet{} }, `SELECT x.record FROM run_review_sets x JOIN runs ON runs.id = x.run_id
+		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.paper_id = $3) ORDER BY x.seq`, runID, topicID, paperID)
+}
+
+func (r *Runs) CreateJudgment(ctx context.Context, record *v1.Judgment) error {
+	const op = "CreateJudgment"
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	tag, err := r.pool.Exec(ctx, `INSERT INTO run_judgments (id, run_id, user_id, item_key, record)
+		SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM runs WHERE id = $2 AND topic_id = $6)`,
+		record.GetId(), record.GetRunId(), record.GetUserId(), record.GetItemKey(), doc, record.GetTopicId())
+	if err != nil {
+		return fail(op, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return store.NotFound
+	}
+	return nil
+}
+
+func (r *Runs) ListJudgments(ctx context.Context, topicID, runID, userID, itemKey string) ([]*v1.Judgment, error) {
+	return many(ctx, r.pool, "ListJudgments", func() *v1.Judgment { return &v1.Judgment{} }, `SELECT x.record FROM run_judgments x JOIN runs ON runs.id = x.run_id
+		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.user_id = $3) AND ($4 = '' OR x.item_key = $4) ORDER BY x.seq`,
+		runID, topicID, userID, itemKey)
+}
+
+// write inserts record under its run in one transaction that holds the run's
+// row, so the writes of one run take turns and none lands once the run is
+// complete. insert takes args, then record's document last. NotFound if the
+// topic holds no such run; Finished if it holds its run-wide review set.
+func (r *Runs) write(ctx context.Context, op, topicID, runID string, record proto.Message, insert string, args ...any) error {
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		// The lock and the check are two statements: under Read Committed the
+		// check's snapshot is taken after the lock is granted, so it sees a
+		// run-wide set the writer before it committed.
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 AND topic_id = $2 FOR UPDATE`, runID, topicID).Scan(&id); err != nil {
+			return err
+		}
+		var complete bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_review_sets WHERE run_id = $1 AND paper_id = '')`, runID).Scan(&complete); err != nil {
+			return err
+		}
+		if complete {
+			return store.Finished
+		}
+		_, err := tx.Exec(ctx, insert, append(args, doc)...)
+		return err
+	}))
+}

@@ -1,0 +1,459 @@
+{
+  "atoms": {
+    "counts": {
+      "kind": "quote",
+      "paper": "synthetic-workshop",
+      "text": "Batch A recorded 1 successes out of 3; reported yield 33.3%. AL-10. Rack."
+    },
+    "label": {
+      "at": "row 1, material",
+      "kind": "table",
+      "paper": "synthetic-workshop",
+      "table": 1,
+      "text": "AL-10"
+    }
+  },
+  "bindings": {
+    "synthetic-workshop/batch/b3da6f9b1269": {
+      "atoms": {},
+      "readings": {
+        "reported": "yield"
+      },
+      "rules": {
+        "yield_fraction": "reported-yield"
+      },
+      "scopes": [],
+      "unions": {
+        "lots": "joined"
+      }
+    }
+  },
+  "conflicts": [],
+  "formal_ir_version": "f4-ir-v1",
+  "mandatory_items": [],
+  "paper": "synthetic-workshop",
+  "parts": {
+    "lot-one": {
+      "atoms": [
+        "counts"
+      ],
+      "count": 1,
+      "count_basis": "people",
+      "enrollment": "enrollment"
+    },
+    "lot-two": {
+      "atoms": [
+        "counts"
+      ],
+      "count": 2,
+      "count_basis": "people",
+      "enrollment": "enrollment"
+    }
+  },
+  "readings": {
+    "disjoint": {
+      "atoms": [
+        "counts"
+      ],
+      "kind": "partition",
+      "note": null,
+      "scope": null,
+      "value": "disjoint"
+    },
+    "enrollment": {
+      "atoms": [
+        "counts"
+      ],
+      "kind": "enrollment",
+      "note": null,
+      "scope": null,
+      "value": "not_selected_on_outcome"
+    },
+    "note": {
+      "atoms": [
+        "counts"
+      ],
+      "kind": "note",
+      "note": null,
+      "scope": null,
+      "value": "rack"
+    },
+    "yield": {
+      "atoms": [
+        "counts"
+      ],
+      "kind": "quoted_yield",
+      "note": null,
+      "scope": null,
+      "value": {
+        "as_printed": "33.3%",
+        "scale": "percent",
+        "value": {
+          "$decimal": "33.3"
+        }
+      }
+    }
+  },
+  "review_item_weights": {
+    "atom:counts": 20,
+    "atom:label": 30,
+    "reading:disjoint": 15,
+    "reading:enrollment": 15,
+    "reading:yield": 15,
+    "rule:248cd2dd3593000256bd4576": 15,
+    "rule:487a5d83e12e14d4c6397c4f": 15,
+    "rule:9da75c4de35e51a7cf4792df": 15,
+    "rule:c7fcdd3f61e191a01a333118": 15,
+    "value:5dfc663acf1115be3c4f3b13": 25,
+    "value:835dee83a1e3738c426e5e95": 25,
+    "value:dd1a0482dc00d6757ec597ab": 25,
+    "vocab_entry:material:foil@v001": 15
+  },
+  "route_bindings": {
+    "synthetic-workshop/batch/b3da6f9b1269": {
+      "yield_fraction": [
+        {
+          "confirmed": true,
+          "inputs": {
+            "atoms": {},
+            "readings": {},
+            "rules": {},
+            "scopes": [],
+            "unions": {}
+          },
+          "rule_id": null,
+          "scope_tags": {
+            "count_basis": "widgets"
+          }
+        },
+        {
+          "confirmed": true,
+          "inputs": {
+            "atoms": {},
+            "readings": {},
+            "rules": {},
+            "scopes": [],
+            "unions": {}
+          },
+          "rule_id": "derive-yield",
+          "scope_tags": {
+            "count_basis": "widgets"
+          }
+        }
+      ]
+    }
+  },
+  "route_schema_version": "f2-v1",
+  "routes": {
+    "synthetic-workshop/batch/b3da6f9b1269": {
+      "family": [
+        {
+          "atom_ids": [
+            "label"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "family"
+          ],
+          "confirmed": false,
+          "detail": null,
+          "reading_ids": [],
+          "review_item_ids": [
+            "atom:label",
+            "vocab_entry:material:foil@v001"
+          ],
+          "route_id": "route:5d540f96897901494877268c",
+          "rule_id": "vocab_attribute",
+          "rule_version": "v1",
+          "same_row_premises": {
+            "material": "foil"
+          },
+          "scope_tags": {},
+          "strength": "deductive",
+          "union_ids": [],
+          "upstream_route_ids": [
+            "route:656e389edc129a763477bad5"
+          ],
+          "value": "metal",
+          "viable": true
+        }
+      ],
+      "material": [
+        {
+          "atom_ids": [
+            "label"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "material"
+          ],
+          "confirmed": false,
+          "detail": null,
+          "reading_ids": [],
+          "review_item_ids": [
+            "atom:label",
+            "vocab_entry:material:foil@v001"
+          ],
+          "route_id": "route:656e389edc129a763477bad5",
+          "rule_id": "normalizer_alias",
+          "rule_version": "v1",
+          "same_row_premises": {},
+          "scope_tags": {},
+          "strength": "deductive",
+          "union_ids": [],
+          "upstream_route_ids": [],
+          "value": "foil",
+          "viable": true
+        }
+      ],
+      "net_count": [
+        {
+          "atom_ids": [
+            "counts"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "net_count"
+          ],
+          "confirmed": false,
+          "detail": null,
+          "reading_ids": [
+            "disjoint",
+            "enrollment"
+          ],
+          "review_item_ids": [
+            "atom:counts",
+            "reading:disjoint",
+            "reading:enrollment",
+            "rule:9da75c4de35e51a7cf4792df",
+            "rule:c7fcdd3f61e191a01a333118",
+            "value:5dfc663acf1115be3c4f3b13",
+            "value:835dee83a1e3738c426e5e95"
+          ],
+          "route_id": "route:0a57798a4b0bfdf9509d6e22",
+          "rule_id": "net",
+          "rule_version": "v1",
+          "same_row_premises": {
+            "successes": {
+              "as_printed": "1",
+              "scale": "count",
+              "value": 1
+            },
+            "tested": {
+              "as_printed": "3",
+              "scale": "count",
+              "value": 3
+            },
+            "verified_partition": true
+          },
+          "scope_tags": {
+            "scale": "count"
+          },
+          "strength": "deductive",
+          "union_ids": [
+            "joined"
+          ],
+          "upstream_route_ids": [
+            "route:dc40e2cfd88107e833023ee3"
+          ],
+          "value": {
+            "denominator": 1,
+            "numerator": 2,
+            "scale": "count"
+          },
+          "viable": true
+        }
+      ],
+      "sampling_note": [
+        {
+          "atom_ids": [
+            "counts"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "sampling_note"
+          ],
+          "confirmed": false,
+          "detail": null,
+          "reading_ids": [],
+          "review_item_ids": [
+            "atom:counts"
+          ],
+          "route_id": "route:2a4e3fe4024b14550de138b6",
+          "rule_id": "scope_constant",
+          "rule_version": "v1",
+          "same_row_premises": {},
+          "scope_tags": {},
+          "strength": "deductive",
+          "union_ids": [],
+          "upstream_route_ids": [],
+          "value": "Rack",
+          "viable": true
+        }
+      ],
+      "verified_partition": [
+        {
+          "atom_ids": [
+            "counts"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "verified_partition"
+          ],
+          "confirmed": false,
+          "detail": null,
+          "reading_ids": [
+            "disjoint",
+            "enrollment"
+          ],
+          "review_item_ids": [
+            "atom:counts",
+            "reading:disjoint",
+            "reading:enrollment",
+            "rule:c7fcdd3f61e191a01a333118",
+            "value:835dee83a1e3738c426e5e95"
+          ],
+          "route_id": "route:dc40e2cfd88107e833023ee3",
+          "rule_id": "partition",
+          "rule_version": "v1",
+          "same_row_premises": {
+            "tested": {
+              "as_printed": "3",
+              "scale": "count",
+              "value": 3
+            }
+          },
+          "scope_tags": {
+            "count_basis": "people"
+          },
+          "strength": "deductive",
+          "union_ids": [
+            "joined"
+          ],
+          "upstream_route_ids": [],
+          "value": true,
+          "viable": true
+        }
+      ],
+      "yield_fraction": [
+        {
+          "atom_ids": [
+            "counts"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "yield_fraction"
+          ],
+          "confirmed": true,
+          "detail": null,
+          "reading_ids": [
+            "yield"
+          ],
+          "review_item_ids": [
+            "atom:counts",
+            "reading:yield",
+            "rule:487a5d83e12e14d4c6397c4f",
+            "value:dd1a0482dc00d6757ec597ab"
+          ],
+          "route_id": "route:07ed510eb69ec1ad0ba54fc8",
+          "rule_id": "reported-yield",
+          "rule_version": "v1",
+          "same_row_premises": {},
+          "scope_tags": {
+            "as_printed": "33.3%",
+            "count_basis": "widgets",
+            "scale": "percent"
+          },
+          "strength": "deductive",
+          "union_ids": [],
+          "upstream_route_ids": [],
+          "value": {
+            "as_printed": "33.3%",
+            "scale": "percent",
+            "value": 33.3
+          },
+          "viable": true
+        },
+        {
+          "atom_ids": [
+            "counts"
+          ],
+          "blocked_reason": null,
+          "claim_id": [
+            "synthetic-workshop/batch/b3da6f9b1269",
+            "yield_fraction"
+          ],
+          "confirmed": true,
+          "detail": null,
+          "reading_ids": [],
+          "review_item_ids": [
+            "atom:counts",
+            "rule:248cd2dd3593000256bd4576",
+            "value:5dfc663acf1115be3c4f3b13",
+            "value:835dee83a1e3738c426e5e95"
+          ],
+          "route_id": "route:52beeaaa6a9c21b4f2cbd6a7",
+          "rule_id": "derive-yield",
+          "rule_version": "v1",
+          "same_row_premises": {
+            "successes": {
+              "as_printed": "1",
+              "scale": "count",
+              "value": 1
+            },
+            "tested": {
+              "as_printed": "3",
+              "scale": "count",
+              "value": 3
+            }
+          },
+          "scope_tags": {
+            "count_basis": "widgets",
+            "scale": "percent"
+          },
+          "strength": "deductive",
+          "union_ids": [],
+          "upstream_route_ids": [],
+          "value": {
+            "denominator": 3,
+            "numerator": 100,
+            "scale": "percent"
+          },
+          "viable": true
+        }
+      ]
+    }
+  },
+  "scope_constant_bindings": {
+    "synthetic-workshop/batch/b3da6f9b1269": {
+      "sampling_note": "constant:e13fbd95fbce79b6566d4a57"
+    }
+  },
+  "scope_constants": {
+    "constant:e13fbd95fbce79b6566d4a57": {
+      "atom": "counts",
+      "value": "Rack"
+    }
+  },
+  "unions": {
+    "joined": {
+      "atoms": [
+        "counts"
+      ],
+      "author_note": null,
+      "count_basis": "people",
+      "partition": "disjoint",
+      "parts": [
+        "lot-one",
+        "lot-two"
+      ],
+      "total": 3
+    }
+  }
+}

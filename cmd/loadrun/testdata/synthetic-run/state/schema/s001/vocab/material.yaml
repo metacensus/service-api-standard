@@ -1,0 +1,19 @@
+entries:
+- aliases:
+  - AL-10
+  defined_from:
+    source: synthetic workshop label
+    type: verbatim
+  excludes: liquid
+  family: metal
+  history:
+  - change: added
+    version: v001
+  id: foil
+  introduced_in: v001
+  label: Metal foil
+  scope: sheet
+  status: active
+field: material
+retired: []
+version: v001

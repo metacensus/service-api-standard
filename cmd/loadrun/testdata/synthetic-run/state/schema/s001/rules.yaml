@@ -1,0 +1,77 @@
+version: workshop-v1
+reading_kinds:
+  quoted_yield: quantity
+  note:
+  - rack
+rules:
+- id: reported-yield
+  version: v1
+  target_field: batch.yield_fraction
+  kind: reading_map
+  strength: deductive
+  premises:
+    reported:
+      reading: quoted_yield
+  when: {}
+  then:
+    from: reported
+  precedent_tests:
+  - synthetic batch
+- id: partition
+  version: v1
+  target_field: batch.verified_partition
+  kind: partition
+  strength: deductive
+  premises:
+    lots:
+      union: lots
+    tested:
+      field: tested
+  when: {}
+  then:
+    op: partition_valid
+    args:
+    - lots
+    - tested
+  precedent_tests:
+  - synthetic batch
+- id: net
+  version: v1
+  target_field: batch.net_count
+  kind: arithmetic
+  strength: deductive
+  premises:
+    a:
+      field: tested
+    b:
+      field: successes
+    checked:
+      field: verified_partition
+  when:
+    checked: true
+  then:
+    op: difference
+    args:
+    - a
+    - b
+  precedent_tests:
+  - synthetic batch
+alternative_rules:
+- id: derive-yield
+  version: v1
+  target_field: batch.yield_fraction
+  kind: arithmetic
+  strength: deductive
+  premises:
+    a:
+      field: successes
+    b:
+      field: tested
+  when: {}
+  then:
+    op: percent
+    args:
+    - a
+    - b
+  precedent_tests:
+  - synthetic batch
