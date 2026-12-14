@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,7 +22,10 @@ import (
 	"github.com/metacensus/service-api-standard/internal/server"
 )
 
-const bootTimeout = 30 * time.Second
+const (
+	bootTimeout = 30 * time.Second
+	ncbiTimeout = 10 * time.Second
+)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -74,7 +78,9 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase string) se
 		BaseURL: pubmedBase,
 		APIKey:  cfg.NCBIAPIKey,
 		Tool:    "service-api-standard",
-		Wait:    limiter.Wait,
+		// A hung NCBI fails the request instead of holding it.
+		HTTPClient: &http.Client{Timeout: ncbiTimeout},
+		Wait:       limiter.Wait,
 	})
 	return service.Config{
 		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
