@@ -71,7 +71,11 @@ func TestMigrate_PublicationIdentifiers(t *testing.T) {
 			('publication:partial', '10.1000/partial', NULL,
 			 '{"id":"publication:partial","doi":"10.1000/partial","identifiers":[{"scheme":"Arxiv","value":"2101.00001"}]}'),
 			('publication:listed', NULL, '33',
-			 '{"id":"publication:listed","pmid":"33","identifiers":[{"scheme":"Pmid","value":"33"}]}')`,
+			 '{"id":"publication:listed","pmid":"33","identifiers":[{"scheme":"Pmid","value":"33"}]}'),
+			('publication:empty', '10.1000/empty', NULL,
+			 '{"id":"publication:empty","doi":"10.1000/empty","identifiers":[]}'),
+			('publication:pmc', NULL, '44',
+			 '{"id":"publication:pmc","pmid":"44","identifiers":[{"scheme":"Pmcid","value":"PMC44"}]}')`,
 	} {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -93,9 +97,12 @@ func TestMigrate_PublicationIdentifiers(t *testing.T) {
 	want := []string{
 		"publication:bare Doi 10.1000/bare",
 		"publication:bare Pmid 11",
+		"publication:empty Doi 10.1000/empty",
 		"publication:listed Pmid 33",
 		"publication:partial Arxiv 2101.00001",
 		"publication:partial Doi 10.1000/partial",
+		"publication:pmc Pmcid PMC44",
+		"publication:pmc Pmid 44",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("publication_identifiers = %q, want %q", got, want)
@@ -105,6 +112,8 @@ func TestMigrate_PublicationIdentifiers(t *testing.T) {
 		"publication:bare":    `[{"scheme":"Doi","value":"10.1000/bare"},{"scheme":"Pmid","value":"11"}]`,
 		"publication:partial": `[{"scheme":"Arxiv","value":"2101.00001"},{"scheme":"Doi","value":"10.1000/partial"}]`,
 		"publication:listed":  `[{"scheme":"Pmid","value":"33"}]`,
+		"publication:empty":   `[{"scheme":"Doi","value":"10.1000/empty"}]`,
+		"publication:pmc":     `[{"scheme":"Pmcid","value":"PMC44"},{"scheme":"Pmid","value":"44"}]`,
 	} {
 		var ids string
 		if err := pool.QueryRow(ctx, `SELECT (record -> 'identifiers')::text FROM publications WHERE id = $1`, id).Scan(&ids); err != nil {
