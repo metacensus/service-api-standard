@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -181,40 +182,49 @@ func TestServer_Run(t *testing.T) {
 	}
 }
 
-// runs mounts the run routes over no store, so a body that fits reaches the
-// handler and answers 501.
-type runs struct {
-	apiserver.UnimplementedRunRoutes
+// unimplemented mounts the run, publication and topic routes over no store.
+type unimplemented struct{}
+
+func (unimplemented) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
+	apiserver.RegisterRunRoutes(mux, rt, apiserver.UnimplementedRunRoutes{})
+	apiserver.RegisterPublicationRoutes(mux, rt, apiserver.UnimplementedPublicationRoutes{})
+	apiserver.RegisterTopicRoutes(mux, rt, apiserver.UnimplementedTopicRoutes{})
 }
 
-func (runs) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
-	apiserver.RegisterRunRoutes(mux, rt, runs{})
-}
-
+// Each route takes a body at its cap and refuses one byte more.
 func TestServer_BodyCaps(t *testing.T) {
+	upload := apiserver.DefaultMaxBodyBytes + (apiserver.DefaultMaxFileBytes+2)/3*4
 	run := routes.Prefix + "/topic/topc:1/run"
 	tests := []struct {
-		name       string
-		path       string
-		size       int
-		wantStatus int
+		name string
+		path string
+		cap  int64
 	}{
-		{name: "success - a run write takes 2 MiB", path: run + "/run:1/result", size: 2 << 20, wantStatus: http.StatusNotImplemented},
-		{name: "success - a run write takes 8 MiB", path: run + "/run:1/review-set", size: runBodyBytes, wantStatus: http.StatusNotImplemented},
-		{name: "error - a run write over 8 MiB is 413", path: run + "/run:1/vocabulary", size: runBodyBytes + 1, wantStatus: http.StatusRequestEntityTooLarge},
-		{name: "success - any other route takes 1 MiB", path: run, size: 1 << 20, wantStatus: http.StatusNotImplemented},
-		{name: "error - any other route over 1 MiB is 413", path: run, size: 1<<20 + 1, wantStatus: http.StatusRequestEntityTooLarge},
+		{name: "CreateResult", path: run + "/run:1/result", cap: RunBodyBytes},
+		{name: "CreateVocabulary", path: run + "/run:1/vocabulary", cap: RunBodyBytes},
+		{name: "CreateReviewSet", path: run + "/run:1/review-set", cap: RunBodyBytes},
+		{name: "CreateRun", path: run, cap: apiserver.DefaultMaxBodyBytes},
+		{name: "CreateJudgment", path: run + "/run:1/judgment", cap: apiserver.DefaultMaxBodyBytes},
+		{name: "CreateTopic", path: routes.Prefix + "/topic", cap: apiserver.DefaultMaxBodyBytes},
+		{name: "CreatePublicationFile", path: routes.Prefix + "/publication-version/pubv:1/file", cap: upload},
 	}
-	h := New(0, runs{}, slog.New(slog.DiscardHandler)).Handler()
+	h := New(0, unimplemented{}, slog.New(slog.DiscardHandler)).Handler()
+	post := func(path string, size int64) *httptest.ResponseRecorder {
+		// Whitespace pads a valid empty message to size.
+		body := "{" + strings.Repeat(" ", int(size)-2) + "}"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return rec
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Whitespace pads a valid empty message to size.
-			body := "{" + strings.Repeat(" ", tt.size-2) + "}"
-			req := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(body))
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != tt.wantStatus {
-				t.Errorf("POST %s of %d bytes = %d, want %d: %s", tt.path, tt.size, rec.Code, tt.wantStatus, rec.Body.String())
+			if rec := post(tt.path, tt.cap); rec.Code == http.StatusRequestEntityTooLarge {
+				t.Errorf("%d bytes = 413, want the body read: %s", tt.cap, rec.Body.String())
+			}
+			rec := post(tt.path, tt.cap+1)
+			want := fmt.Sprintf("exceeds %d bytes", tt.cap)
+			if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "body_too_large") || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%d bytes = %d %s, want 413 body_too_large naming %q", tt.cap+1, rec.Code, rec.Body.String(), want)
 			}
 		})
 	}

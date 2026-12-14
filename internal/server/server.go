@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"time"
 
@@ -44,53 +45,48 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	// The runtime admits the widest body; bodyCaps holds every other route to
-	// its own. PathValue is named because bodyCaps hides the StdMux.
-	s.api.Register(bodyCaps{apiserver.StdMux{ServeMux: mux}}, &apiserver.Runtime{
-		Prefix:       routes.Prefix,
-		MaxBodyBytes: runBodyBytes,
-		PathValue:    apiserver.StdPathValue,
-	})
+	// Each route mounts once: the run writes that carry a paper's records over
+	// a runtime admitting RunBodyBytes, every other over the defaults. PathValue
+	// is named because the filter hides the StdMux.
+	std := apiserver.StdMux{ServeMux: mux}
+	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
+	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue})
 
 	return s.requestLogger(s.recoverPanic(mux))
 }
 
-// runBodyBytes caps the body of a run write that carries a paper's records: a
+// RunBodyBytes caps the body of a run write that carries a paper's records: a
 // Result, Vocabulary or ReviewSet of a real extraction run runs to megabytes.
-const runBodyBytes = 8 << 20
+const RunBodyBytes = 8 << 20
 
-// wideBodies are the routes runBodyBytes admits.
-var wideBodies = map[string]bool{"CreateResult": true, "CreateVocabulary": true, "CreateReviewSet": true}
+// WideBodies are the RPCs RunBodyBytes admits.
+var WideBodies = []string{"CreateResult", "CreateVocabulary", "CreateReviewSet"}
 
-// bodyCaps holds every route but wideBodies to the body the runtime's defaults
-// admit, CreatePublicationFile's file included.
-type bodyCaps struct{ inner apiserver.Mux }
-
-// capOf is each route's body cap below runBodyBytes, by "METHOD pattern".
-var capOf = func() map[string]int64 {
-	caps := map[string]int64{}
+// widePatterns are WideBodies' routes, by "METHOD pattern"; a name the
+// manifest does not hold is a panic, so a renamed RPC fails the build's tests.
+var widePatterns = func() map[string]bool {
+	wide := map[string]bool{}
 	for _, r := range routes.Routes {
-		if r.Body == "" || wideBodies[r.RPC] {
-			continue
+		if r.Body != "" && slices.Contains(WideBodies, r.RPC) {
+			wide[r.Method+" "+r.Prefix+r.Path] = true
 		}
-		limit := apiserver.DefaultMaxBodyBytes
-		if r.RPC == "CreatePublicationFile" {
-			limit += (apiserver.DefaultMaxFileBytes + 2) / 3 * 4 // the file, in base64
-		}
-		caps[r.Method+" "+r.Prefix+r.Path] = limit
 	}
-	return caps
+	if len(wide) != len(WideBodies) {
+		panic(fmt.Sprintf("server: the route manifest lacks one of %v", WideBodies))
+	}
+	return wide
 }()
 
-func (m bodyCaps) Method(method, pattern string, handler http.Handler) {
-	if limit, ok := capOf[method+" "+pattern]; ok {
-		next := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
-			next.ServeHTTP(w, r)
-		})
+// only forwards the routes that are, or are not, widePatterns.
+type only struct {
+	inner apiserver.Mux
+	wide  bool
+}
+
+func (m only) Method(method, pattern string, handler http.Handler) {
+	if widePatterns[method+" "+pattern] == m.wide {
+		m.inner.Method(method, pattern, handler)
 	}
-	m.inner.Method(method, pattern, handler)
 }
 
 // statusRecorder remembers the status and size a handler wrote, for the log.

@@ -13,6 +13,8 @@ import (
 
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	apiserver "github.com/metacensus/library-api/go/server"
+	"github.com/metacensus/service-api-standard/internal/server"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/text/unicode/norm"
 	"google.golang.org/protobuf/proto"
@@ -370,9 +372,15 @@ func readRun(dir, topicID string, papers map[string]string, state string) (*plan
 	return p, p.whole()
 }
 
-// maxBody is the API's cap on a request body (go/server's
-// DefaultMaxBodyBytes), which service-api-standard keeps.
-const maxBody = 1 << 20
+// capOf is the API's cap on a request's body: service-api-standard admits
+// RunBodyBytes on a result, vocabulary or review set, the default elsewhere.
+func capOf(m proto.Message) int {
+	switch m.(type) {
+	case *v1.ResultCreateRequest, *v1.VocabularyCreateRequest, *v1.ReviewSetCreateRequest:
+		return server.RunBodyBytes
+	}
+	return int(apiserver.DefaultMaxBodyBytes)
+}
 
 // whole is an error for a plan the server would refuse only at its end, once
 // records it cannot take back are written: a vocabulary a frame names and the
@@ -403,8 +411,8 @@ func (p *plan) whole() error {
 		if err != nil {
 			return err
 		}
-		if len(doc) > maxBody {
-			return fmt.Errorf("a %T of %d bytes is over the API's %d-byte cap", b, len(doc), maxBody)
+		if limit := capOf(b); len(doc) > limit {
+			return fmt.Errorf("a %T of %d bytes is over the API's %d-byte cap", b, len(doc), limit)
 		}
 	}
 	return nil
