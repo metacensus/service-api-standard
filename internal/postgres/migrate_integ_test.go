@@ -4,9 +4,13 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 )
@@ -50,4 +54,76 @@ func TestMigrate_Concurrent(t *testing.T) {
 			t.Errorf("concurrent Migrate: %v", err)
 		}
 	}
+}
+
+// TestMigrate_PublicationIdentifiers holds that a publication stored with
+// doi and pmid columns and a record that lists no identifiers, or only some,
+// is indexed and rewritten by the migration that replaces the columns.
+func TestMigrate_PublicationIdentifiers(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`DROP TABLE publication_identifiers`,
+		`ALTER TABLE publications ADD COLUMN doi text UNIQUE, ADD COLUMN pmid text UNIQUE`,
+		`DELETE FROM schema_migrations WHERE version = 5`,
+		`INSERT INTO publications (id, doi, pmid, record) VALUES
+			('publication:bare', '10.1000/bare', '11', '{"id":"publication:bare","doi":"10.1000/bare","pmid":"11"}'),
+			('publication:partial', '10.1000/partial', NULL,
+			 '{"id":"publication:partial","doi":"10.1000/partial","identifiers":[{"scheme":"Arxiv","value":"2101.00001"}]}'),
+			('publication:listed', NULL, '33',
+			 '{"id":"publication:listed","pmid":"33","identifiers":[{"scheme":"Pmid","value":"33"}]}')`,
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	rows, err := pool.Query(ctx, `SELECT publication_id || ' ' || scheme || ' ' || value FROM publication_identifiers ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"publication:bare Doi 10.1000/bare",
+		"publication:bare Pmid 11",
+		"publication:listed Pmid 33",
+		"publication:partial Arxiv 2101.00001",
+		"publication:partial Doi 10.1000/partial",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("publication_identifiers = %q, want %q", got, want)
+	}
+
+	for id, want := range map[string]string{
+		"publication:bare":    `[{"scheme":"Doi","value":"10.1000/bare"},{"scheme":"Pmid","value":"11"}]`,
+		"publication:partial": `[{"scheme":"Arxiv","value":"2101.00001"},{"scheme":"Doi","value":"10.1000/partial"}]`,
+		"publication:listed":  `[{"scheme":"Pmid","value":"33"}]`,
+	} {
+		var ids string
+		if err := pool.QueryRow(ctx, `SELECT (record -> 'identifiers')::text FROM publications WHERE id = $1`, id).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		if !jsonEqual(t, ids, want) {
+			t.Errorf("%s identifiers = %s, want %s", id, ids, want)
+		}
+	}
+}
+
+func jsonEqual(t *testing.T, a, b string) bool {
+	t.Helper()
+	var x, y any
+	if err := json.Unmarshal([]byte(a), &x); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(b), &y); err != nil {
+		t.Fatal(err)
+	}
+	return reflect.DeepEqual(x, y)
 }
