@@ -8,6 +8,7 @@ package analysis
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -32,10 +33,22 @@ type Config struct {
 	Handlers *service.Handlers
 	// Now mints recorded; defaults to time.Now.
 	Now func() time.Time
+	// Agent is told of each member's message once it is stored; nil tells
+	// none.
+	Agent Agent
+	// Logger records an agent that was not told; defaults to slog.Default.
+	Logger *slog.Logger
 	// Worker is the caller the service binds to every spec's session, the one
 	// ReplyAnalysisMessage admits; empty binds none. One identity serves every
 	// session, as one stats agent deployment does.
 	Worker string
+}
+
+// Agent is the spec's agent session, which a member's message wakes.
+type Agent interface {
+	// Wake starts the session of record's spec in sandbox, if none runs, and
+	// tells it of record.
+	Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) error
 }
 
 // Routes serves the conversation's routes and UpdateAnalysisSpec; Mount
@@ -49,6 +62,9 @@ func New(cfg Config) *Routes {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
 	return &Routes{cfg: cfg}
 }
 
@@ -60,8 +76,9 @@ func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessag
 	if err := checkMessage(req.GetText(), req.GetAbout()); err != nil {
 		return nil, err
 	}
-	if err := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout()); err != nil {
-		return nil, err
+	spec, aerr := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout())
+	if aerr != nil {
+		return nil, aerr
 	}
 	record := &v1.AnalysisMessage{
 		Recorded:       timestamppb.New(r.cfg.Now()),
@@ -75,8 +92,30 @@ func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessag
 	if err := r.cfg.Analyses.SendAnalysisMessage(ctx, record); err != nil {
 		return nil, mapErr(err)
 	}
+	r.wake(ctx, spec.GetSandbox(), record)
 	return record, nil
 }
+
+// wake tells the spec's agent of the stored message. The message stands
+// whether or not it hears: a failure is logged, and the send answers as
+// stored.
+func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) {
+	if r.cfg.Agent == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wakeTimeout)
+	defer cancel()
+	if err := r.cfg.Agent.Wake(ctx, sandbox, record); err != nil {
+		r.cfg.Logger.Warn("the spec's agent was not woken",
+			slog.String("event", "analysis_agent_unwoken"),
+			slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
+			slog.Uint64("seq", uint64(record.GetSeq())),
+			slog.String("error", err.Error()))
+	}
+}
+
+// wakeTimeout bounds how long a send waits on the agent's workflow.
+const wakeTimeout = 5 * time.Second
 
 func (r *Routes) ReplyAnalysisMessage(ctx context.Context, req *v1.AnalysisMessageReplyRequest) (*v1.AnalysisMessage, error) {
 	caller, cerr := callerOf(ctx)
@@ -100,7 +139,7 @@ func (r *Routes) ReplyAnalysisMessage(ctx context.Context, req *v1.AnalysisMessa
 			return nil, messageInvalid("the proposal: " + err.Error())
 		}
 	}
-	if err := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout()); err != nil {
+	if _, err := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout()); err != nil {
 		return nil, err
 	}
 	record := &v1.AnalysisMessage{
@@ -162,33 +201,33 @@ func checkMessage(text string, about *v1.AnalysisMessage_About) *server.Error {
 // hold, another spec's analysis, or a ref that analysis's receipt does not
 // hold. It reads before the store's write: a revision landing between the two
 // leaves a cell checked against the run the message was written about.
-func (r *Routes) heldAbout(ctx context.Context, topicID, specID string, about *v1.AnalysisMessage_About) *server.Error {
+func (r *Routes) heldAbout(ctx context.Context, topicID, specID string, about *v1.AnalysisMessage_About) (*v1.AnalysisSpec, *server.Error) {
 	spec, err := r.cfg.Analyses.GetAnalysisSpec(ctx, topicID, specID, 0)
 	if err != nil {
-		return mapErr(err)
+		return nil, mapErr(err)
 	}
 	if cell := about.GetCell(); cell != nil {
 		held, err := r.cfg.Analyses.HoldsCell(ctx, topicID, spec.GetSelection().GetRunId(), cell)
 		if err != nil {
-			return mapErr(err)
+			return nil, mapErr(err)
 		}
 		if !held {
-			return invalidContent("the latest revision's run holds no such cell")
+			return nil, invalidContent("the latest revision's run holds no such cell")
 		}
 	}
 	if id := about.GetAnalysisId(); id != "" {
 		a, err := r.cfg.Analyses.GetAnalysis(ctx, topicID, id)
 		if err != nil {
-			return mapErr(err)
+			return nil, mapErr(err)
 		}
 		if a.GetAnalysisSpecId() != specID {
-			return invalidContent("the analysis is another spec's")
+			return nil, invalidContent("the analysis is another spec's")
 		}
 		if ref := about.GetRef(); ref != "" && !holdsRef(a.GetReceipt(), ref) {
-			return invalidContent("the analysis's receipt holds no such ref")
+			return nil, invalidContent("the analysis's receipt holds no such ref")
 		}
 	}
-	return nil
+	return spec, nil
 }
 
 func holdsRef(receipt *v1.AnalysisReceipt, ref string) bool {

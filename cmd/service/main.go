@@ -25,6 +25,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
 	"github.com/metacensus/service-api-standard/internal/server"
+	"github.com/metacensus/service-api-standard/internal/stats"
 	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
@@ -77,7 +78,14 @@ func run(logger *slog.Logger) int {
 			return 1
 		}
 	}
-	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, reviewer), logger).Run(ctx); err != nil {
+	var agent analysis.Agent
+	if cfg.TemporalAddress != "" {
+		if agent, err = stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger); err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+	}
+	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, reviewer, agent, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -137,11 +145,11 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 }
 
 // api is svc's handlers, with the analysis routes go/service leaves to this
-// service served by internal/analysis. A worker, when identity is set, is
-// bound to every spec's session, verified by reviewer: it reaches the routes
-// worker.Allowed names, for the specs whose session has opened, as a member
-// reaches them.
-func api(svc service.Config, identity string, reviewer worker.Reviewer) analysis.Mount {
+// service served by internal/analysis. Agent, when set, is woken by each
+// member's message. A worker, when identity is set, is bound to every spec's
+// session, verified by reviewer: it reaches the routes worker.Allowed names,
+// for the specs whose session has opened, as a member reaches them.
+func api(svc service.Config, identity string, reviewer worker.Reviewer, agent analysis.Agent, logger *slog.Logger) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
 	if identity != "" {
 		admit = (&worker.Admission{Identity: identity, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
@@ -159,6 +167,8 @@ func api(svc service.Config, identity string, reviewer worker.Reviewer) analysis
 			Handlers: handlers,
 			Now:      svc.Now,
 			Worker:   identity,
+			Agent:    agent,
+			Logger:   logger,
 		}),
 	}
 }

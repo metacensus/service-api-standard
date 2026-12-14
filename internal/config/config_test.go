@@ -65,6 +65,16 @@ func TestLoad(t *testing.T) {
 			wantProblems: []string{`ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "user:stats")`},
 		},
 		{
+			name:     "success - the stats agent's temporal",
+			override: map[string]string{"TEMPORAL_ADDRESS": " temporal-frontend.temporal.svc.cluster.local:7233 ", "TEMPORAL_NAMESPACE": "app-staging", "STATS_TASK_QUEUE": "stats"},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, TemporalAddress: "temporal-frontend.temporal.svc.cluster.local:7233", TemporalNamespace: "app-staging", StatsTaskQueue: "stats"},
+		},
+		{
+			name:         "error - temporal without its task queue",
+			override:     map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app-staging"},
+			wantProblems: []string{"TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all"},
+		},
+		{
 			name:         "error - review seed unknown",
 			override:     map[string]string{"REVIEW_SEED": "nope"},
 			wantProblems: []string{`REVIEW_SEED must be one of [dpyd] or empty (got "nope")`},
