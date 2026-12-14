@@ -22,7 +22,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/service
 
 # --- Runner stage ------------------------------------------------------------
-FROM alpine:3.24 AS runner
+# Pinned by digest so a rebuild gets the same base; the nightly image scan
+# says when a newer one is due. Tag: alpine:3.25.
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runner
 WORKDIR /app
 ENV PORT=3001
 
