@@ -23,8 +23,17 @@ var policy = signing.ParticipantPolicy(storetest.Origin)
 
 func TestStore_Conformance(t *testing.T) {
 	storetest.Run(t, storetest.Harness{
-		Open:       func(t *testing.T) store.Store { return postgres.New(pgtest.Shared(t), policy) },
+		Open: func(t *testing.T) store.Store { return postgres.New(pgtest.Shared(t), policy) },
+		Unsigned: func(t *testing.T) store.Unsigned {
+			return postgres.NewUnsigned(pgtest.Shared(t))
+		},
 		Signatures: storetest.Hard,
+	})
+}
+
+func TestUnsigned_Conformance(t *testing.T) {
+	storetest.RunUnsigned(t, storetest.UnsignedHarness{
+		Open: func(t *testing.T) store.Unsigned { return postgres.NewUnsigned(pgtest.Shared(t)) },
 	})
 }
 
