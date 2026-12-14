@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 )
@@ -232,32 +233,36 @@ func TestServer_BodyCaps(t *testing.T) {
 	}
 }
 
-// sizable mounts one route that answers with a JSON body of n bytes.
-type sizable struct{ body string }
+// sizable mounts one route that answers with body, typed contentType.
+type sizable struct{ contentType, body string }
 
 func (s sizable) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
 	mux.Method(http.MethodGet, rt.Prefix+"/big", http.HandlerFunc(
 		func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", s.contentType)
 			_, _ = io.WriteString(w, s.body)
 		}))
 }
 
 func TestServer_Compression(t *testing.T) {
 	big := `{"items":[` + strings.Repeat(`{"field":"value","evidenceKeys":["k"]},`, 2000) + `{}]}`
+	const json = "application/json"
 	tests := []struct {
-		name     string
-		body     string
-		accept   string
-		wantGzip bool
+		name         string
+		contentType  string
+		body         string
+		accept       string
+		wantEncoding string
 	}{
-		{name: "success - a large JSON body is gzipped when the client accepts it", body: big, accept: "gzip", wantGzip: true},
-		{name: "success - a large JSON body is sent as is when the client does not", body: big, accept: "identity", wantGzip: false},
-		{name: "success - a small JSON body is sent as is", body: `{"ok":true}`, accept: "gzip", wantGzip: false},
+		{name: "success - a large JSON body is gzipped when the client accepts gzip", contentType: json, body: big, accept: "gzip", wantEncoding: "gzip"},
+		{name: "success - a large JSON body is zstd when the client accepts both", contentType: json, body: big, accept: "gzip, deflate, br, zstd", wantEncoding: "zstd"},
+		{name: "success - a large JSON body is sent as is when the client accepts neither", contentType: json, body: big, accept: "identity"},
+		{name: "success - a small JSON body is sent as is", contentType: json, body: `{"ok":true}`, accept: "gzip"},
+		{name: "success - a large PDF is sent as is", contentType: "application/pdf", body: big, accept: "gzip, zstd"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ts := httptest.NewServer(New(0, sizable{tt.body}, slog.New(slog.DiscardHandler)).Handler())
+			ts := httptest.NewServer(New(0, sizable{tt.contentType, tt.body}, slog.New(slog.DiscardHandler)).Handler())
 			t.Cleanup(ts.Close)
 			req, err := http.NewRequest(http.MethodGet, ts.URL+routes.Prefix+"/big", nil)
 			if err != nil {
@@ -273,13 +278,21 @@ func TestServer_Compression(t *testing.T) {
 			defer resp.Body.Close()
 
 			var body io.Reader = resp.Body
-			if gotGzip := resp.Header.Get("Content-Encoding") == "gzip"; gotGzip != tt.wantGzip {
-				t.Fatalf("Content-Encoding = %q, want gzip %v", resp.Header.Get("Content-Encoding"), tt.wantGzip)
-			} else if gotGzip {
+			switch got := resp.Header.Get("Content-Encoding"); {
+			case got != tt.wantEncoding:
+				t.Fatalf("Content-Encoding = %q, want %q", got, tt.wantEncoding)
+			case got == "gzip":
 				zr, err := gzip.NewReader(resp.Body)
 				if err != nil {
 					t.Fatalf("gzip.NewReader: %v", err)
 				}
+				body = zr
+			case got == "zstd":
+				zr, err := zstd.NewReader(resp.Body)
+				if err != nil {
+					t.Fatalf("zstd.NewReader: %v", err)
+				}
+				defer zr.Close()
 				body = zr
 			}
 			got, err := io.ReadAll(body)

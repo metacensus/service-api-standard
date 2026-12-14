@@ -38,10 +38,11 @@ func New(port int, api Registrar, logger *slog.Logger) *Server {
 // Handler serves the API under routes.Prefix, behind logging, compression and
 // recovery.
 //
-// A response is gzipped when the client accepts it: a run's Result, Vocabulary
-// or ReviewSet is megabytes of JSON, and its time on the wire, not its read,
-// is most of what a reader waits for. gzhttp passes small and binary bodies
-// through as written. The log counts the bytes sent.
+// A JSON response is compressed, zstd or gzip, when the client accepts it: a
+// run's Result, Vocabulary or ReviewSet is megabytes of JSON, and its time on
+// the wire, not its read, is most of what a reader waits for. Small bodies and
+// every other type, a publication's PDF among them, go out as written. The log
+// counts the bytes sent.
 //
 // /healthz sits outside the prefix and touches nothing, so a database outage
 // cannot fail the process's liveness.
@@ -59,8 +60,18 @@ func (s *Server) Handler() http.Handler {
 	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
 	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue})
 
-	return s.requestLogger(gzhttp.GzipHandler(s.recoverPanic(mux)))
+	return s.requestLogger(compressJSON(s.recoverPanic(mux)))
 }
+
+// compressJSON is Handler's compression; its options are constants, so an
+// error is a panic that fails the build's tests.
+var compressJSON = func() func(http.Handler) http.HandlerFunc {
+	wrap, err := gzhttp.NewWrapper(gzhttp.ContentTypes([]string{"application/json"}))
+	if err != nil {
+		panic(fmt.Sprintf("server: gzhttp: %v", err))
+	}
+	return wrap
+}()
 
 // RunBodyBytes caps the body of a run write that carries a paper's records: a
 // Result, Vocabulary or ReviewSet of a real extraction run runs to megabytes.
