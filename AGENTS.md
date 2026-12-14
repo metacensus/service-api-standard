@@ -6,7 +6,7 @@ A route is added in the contract first, then given a store method here. A new `s
 
 ## Storage: whole records, constraint columns
 
-Each signed record is stored whole as protojson (`go/contract.MarshalOptions`) in a `jsonb` column; only the fields a constraint needs are lifted into real columns. Two reasons:
+Each record is stored whole as protojson (`go/contract.MarshalOptions`) in a `jsonb` column; only the fields a constraint needs are lifted into real columns. Two reasons:
 
 - **Reads return the record exactly as written** (api's `go/store`, "Verification is inherited"), down to the nanosecond. `timestamptz` keeps microseconds; the protojson string keeps all nine digits, and the conformance suite checks it.
 - **A field added to the contract needs no migration.** Only a new table, index or constraint does.
