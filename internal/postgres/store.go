@@ -2,8 +2,12 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,6 +16,7 @@ import (
 	"github.com/metacensus/library-api/go/signing"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 type Store struct {
@@ -205,7 +210,7 @@ func one[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, m 
 	if err := pool.QueryRow(ctx, sql, args...).Scan(&doc); err != nil {
 		return m, fail(op, err)
 	}
-	return m, fail(op, contract.Unmarshal(doc, m))
+	return m, fail(op, decode(doc, m))
 }
 
 // many returns every record sql selects, never nil.
@@ -220,10 +225,116 @@ func many[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, n
 		if err := row.Scan(&doc); err != nil {
 			return m, err
 		}
-		return m, contract.Unmarshal(doc, m)
+		return m, decode(doc, m)
 	})
 	if out == nil && err == nil {
 		out = []M{}
 	}
 	return out, fail(op, err)
+}
+
+// decode reads doc into m and, for an anchored record that still holds its
+// content, checks the content against the digest its user signature carries
+// as the assertion's challenge.
+func decode(doc []byte, m proto.Message) error {
+	if err := contract.Unmarshal(doc, m); err != nil {
+		return err
+	}
+	if store.FormOf(m) != v1.Form_Anchored {
+		return nil
+	}
+	r := m.ProtoReflect()
+	if !r.Has(r.Descriptor().Fields().ByName("content")) {
+		return nil
+	}
+	name := r.Descriptor().FullName()
+	sig := r.Get(r.Descriptor().Fields().ByName("user_signature")).Message().Interface().(*v1.Signature)
+	signed, err := challenge(sig)
+	if err != nil {
+		return fmt.Errorf("%s: user signature: %w", name, err)
+	}
+	digest, err := store.Digest(m)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(signed, digest) {
+		return fmt.Errorf("%s: content no longer yields the digest its user signature holds", name)
+	}
+	return nil
+}
+
+// challenge is the digest sig's assertion signs: clientDataJSON.challenge.
+func challenge(sig *v1.Signature) ([]byte, error) {
+	cdj, err := base64.RawURLEncoding.DecodeString(sig.GetAssertion().GetClientDataJson())
+	if err != nil {
+		return nil, err
+	}
+	var cd struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.Unmarshal(cdj, &cd); err != nil {
+		return nil, err
+	}
+	return base64.RawURLEncoding.DecodeString(cd.Challenge)
+}
+
+var _ store.Remover = (*Store)(nil)
+
+// RemoveContent clears the content of the stored record record names and sets
+// removal on it, leaving both signatures. A removed user's email is freed.
+func (s *Store) RemoveContent(ctx context.Context, record proto.Message, removal *v1.Removal) error {
+	const op = "RemoveContent"
+	if store.FormOf(record) != v1.Form_Anchored {
+		return store.InvalidContent
+	}
+	table, where, args := held(record)
+	if table == "" {
+		return store.InvalidContent
+	}
+	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		stored := record.ProtoReflect().New().Interface()
+		var doc []byte
+		if err := tx.QueryRow(ctx, `SELECT record FROM `+table+` WHERE `+where+` FOR UPDATE`, args...).Scan(&doc); err != nil {
+			return err
+		}
+		if err := contract.Unmarshal(doc, stored); err != nil {
+			return err
+		}
+		if !proto.Equal(stored, record) {
+			return store.NotFound
+		}
+		m := stored.ProtoReflect()
+		fields := m.Descriptor().Fields()
+		m.Clear(fields.ByName("content"))
+		m.Set(fields.ByName("removal"), protoreflect.ValueOfMessage(proto.Clone(removal).ProtoReflect()))
+		doc, err := contract.Marshal(stored)
+		if err != nil {
+			return err
+		}
+		set := fmt.Sprintf("record = $%d", len(args)+1)
+		if table == "users" {
+			set += ", email = NULL"
+		}
+		_, err = tx.Exec(ctx, `UPDATE `+table+` SET `+set+` WHERE `+where, append(args, doc)...)
+		return err
+	}))
+}
+
+// held names the table, and the key as a condition over $1.., of the row
+// record is stored in.
+func held(record proto.Message) (table, where string, args []any) {
+	switch r := record.(type) {
+	case *v1.UserSigned:
+		return "users", "id = $1", []any{r.GetId()}
+	case *v1.TopicSigned:
+		return "topics", "id = $1", []any{r.GetId()}
+	case *v1.PropSigned:
+		return "props", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
+	case *v1.PaperSigned:
+		return "papers", "topic_id = $1 AND id = $2", []any{r.GetContent().GetTopicId(), r.GetId()}
+	case *v1.VoteSigned:
+		c := r.GetContent()
+		return "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}
+	}
+	return "", "", nil
 }
