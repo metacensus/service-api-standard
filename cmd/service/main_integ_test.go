@@ -4,11 +4,13 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
 	"testing"
 
 	contract "github.com/metacensus/library-api/go/contract"
@@ -30,20 +32,30 @@ const (
 	origin = "https://" + rpID
 )
 
+// efetch is the NCBI record for work.
+const efetch = `<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>30348537</PMID><Article><ArticleTitle>DPYD genotyping</ArticleTitle><ELocationID EIdType="doi" ValidYN="Y">10.1200/jco.2018.79.5780</ELocationID></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>`
+
 var work = &v1.Publication{Doi: "10.1200/jco.2018.79.5780", Pmid: "30348537", Title: "DPYD genotyping"}
 
-type resolver struct{}
-
-func (resolver) Resolve(_ context.Context, doi, pmid string) (*v1.Publication, error) {
-	if doi == work.GetDoi() || pmid == work.GetPmid() {
-		return proto.Clone(work).(*v1.Publication), nil
-	}
-	return nil, service.ErrUnresolved
-}
-
 func TestServiceConfig(t *testing.T) {
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}})
-	cfg.Resolver = resolver{}
+	var mu sync.Mutex
+	var ncbi []url.Values
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		ncbi = append(ncbi, q)
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "efetch.fcgi"):
+			_, _ = io.WriteString(w, efetch)
+		case strings.Contains(q.Get("term"), work.GetDoi()):
+			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+work.GetPmid()+`"]}}`)
+		default:
+			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":[]}}`)
+		}
+	}))
+	t.Cleanup(fake.Close)
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
 	ts := httptest.NewServer(server.New(0, service.New(cfg), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
@@ -56,6 +68,20 @@ func TestServiceConfig(t *testing.T) {
 		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
+
+	queries := func() []url.Values {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]url.Values(nil), ncbi...)
+	}
+
+	t.Run("error - an unheld publication PubMed does not know is refused", func(t *testing.T) {
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: "10.1000/unknown"}, http.StatusUnprocessableEntity, nil)
+		got := queries()
+		if len(got) != 1 || got[0].Get("api_key") != "test-key" || got[0].Get("term") != `"10.1000/unknown"[doi]` {
+			t.Errorf("NCBI queries = %v, want one DOI search carrying the key", got)
+		}
+	})
 
 	t.Run("success - an unsigned write carries no signature", func(t *testing.T) {
 		var created v1.Publication

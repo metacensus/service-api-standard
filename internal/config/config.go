@@ -16,6 +16,8 @@ type Config struct {
 	// DatabaseURL is a secret: it carries the Postgres password.
 	DatabaseURL    string
 	AllowedOrigins []string
+	// NCBIAPIKey is optional and a secret; without it PubMed answers at NCBI's unkeyed rate.
+	NCBIAPIKey string
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -63,7 +65,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{Port: port, DatabaseURL: dsn, AllowedOrigins: origins}, nil
+	return &Config{Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY"))}, nil
 }
 
 func isOrigin(s string) bool {

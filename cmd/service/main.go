@@ -5,21 +5,27 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
+	"golang.org/x/time/rate"
 
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/server"
 )
 
-const bootTimeout = 30 * time.Second
+const (
+	bootTimeout = 30 * time.Second
+	ncbiTimeout = 10 * time.Second
+)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -45,7 +51,7 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
-	handlers := service.New(serviceConfig(pool, cfg))
+	handlers := service.New(serviceConfig(pool, cfg, pubmed.DefaultBaseURL))
 	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
@@ -54,11 +60,33 @@ func run(logger *slog.Logger) int {
 	return 0
 }
 
-// serviceConfig is what the process serves; a test adds a Resolver.
-func serviceConfig(pool *pgxpool.Pool, cfg *config.Config) service.Config {
+// NCBI allows 3 requests a second without a key and 10 with one.
+const (
+	unkeyedRate = 3
+	keyedRate   = 10
+)
+
+// serviceConfig is what the process serves; pubmedBase is the NCBI endpoint
+// its Resolver and Searcher call.
+func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase string) service.Config {
+	perSecond := rate.Limit(unkeyedRate)
+	if cfg.NCBIAPIKey != "" {
+		perSecond = keyedRate
+	}
+	limiter := rate.NewLimiter(perSecond, 1)
+	provider := pubmed.New(pubmed.Config{
+		BaseURL: pubmedBase,
+		APIKey:  cfg.NCBIAPIKey,
+		Tool:    "service-api-standard",
+		// A hung NCBI fails the request instead of holding it.
+		HTTPClient: &http.Client{Timeout: ncbiTimeout},
+		Wait:       limiter.Wait,
+	})
 	return service.Config{
 		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
 		Unsigned: postgres.NewUnsigned(pool),
+		Resolver: provider,
+		Searcher: provider,
 	}
 }
 

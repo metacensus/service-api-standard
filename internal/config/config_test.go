@@ -30,6 +30,11 @@ func TestLoad(t *testing.T) {
 			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"https://a.example", "http://localhost:5173"}},
 		},
 		{
+			name:     "success - ncbi key is trimmed",
+			override: map[string]string{"NCBI_API_KEY": " k "},
+			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, NCBIAPIKey: "k"},
+		},
+		{
 			name:         "error - database url blank",
 			override:     map[string]string{"DATABASE_URL": "  "},
 			wantProblems: []string{"DATABASE_URL is required"},
