@@ -71,6 +71,9 @@ func readResult(pdir, paper, paperID string, l *loaded, trace map[string]any) (*
 					if pt == nil && f.PrintedField != "" && f.Type != "list" {
 						pt = values[f.PrintedField]
 					}
+					if item == nil || item == "" {
+						continue // no value; the server refuses an empty one
+					}
 					cell.Values = append(cell.Values, valueOf(item, l.vocabularyOf(f), str(pt)))
 				}
 				key := ""

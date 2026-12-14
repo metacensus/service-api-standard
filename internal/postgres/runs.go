@@ -108,9 +108,15 @@ func (r *Runs) write(ctx context.Context, op, topicID, runID string, record prot
 		return fail(op, err)
 	}
 	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		// The lock and the check are two statements: under Read Committed the
+		// check's snapshot is taken after the lock is granted, so it sees a
+		// run-wide set the writer before it committed.
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 AND topic_id = $2 FOR UPDATE`, runID, topicID).Scan(&id); err != nil {
+			return err
+		}
 		var complete bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_review_sets WHERE run_id = runs.id AND paper_id = '')
-			FROM runs WHERE id = $1 AND topic_id = $2 FOR UPDATE`, runID, topicID).Scan(&complete); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_review_sets WHERE run_id = $1 AND paper_id = '')`, runID).Scan(&complete); err != nil {
 			return err
 		}
 		if complete {

@@ -11,9 +11,11 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/text/unicode/norm"
+	"google.golang.org/protobuf/proto"
 )
 
 // engineName is the engine whose run folders this reads.
@@ -302,10 +304,11 @@ func readRun(dir, topicID string, papers map[string]string, state string) (*plan
 				continue
 			}
 			var v *v1.VocabularyCreateRequest
-			if f.Vocabulary.Store != "" {
-				v, err = readVocabulary(filepath.Join(current.dir, f.Vocabulary.Store), name, f.Vocabulary.Mode == "closed", f.Vocabulary.Authority)
-			} else {
+			// As the engine does, an authority table wins over a store.
+			if f.Vocabulary.AuthorityTable != "" {
 				v, err = readAuthorityTable(current.dir, f, name)
+			} else {
+				v, err = readVocabulary(filepath.Join(current.dir, f.Vocabulary.Store), name, f.Vocabulary.Mode == "closed", f.Vocabulary.Authority)
 			}
 			if err != nil {
 				return nil, err
@@ -351,11 +354,60 @@ func readRun(dir, topicID string, papers map[string]string, state string) (*plan
 		rs.addLogged(paper, l.item)
 	}
 	for i, paper := range slices.DeleteFunc(slices.Clone(listed), func(s string) bool { return !extracted[s] }) {
-		p.papers[i].reviewSet = &v1.ReviewSetCreateRequest{TopicId: topicID, PaperId: papers[paper], ReviewItems: rs.itemsOf(paper)}
+		// An item shows only evidence its paper's result holds.
+		held := map[string]bool{}
+		for _, e := range p.papers[i].result.GetEvidence() {
+			held[e.GetKey()] = true
+		}
+		items := rs.itemsOf(paper)
+		for _, item := range items {
+			item.EvidenceKeys = slices.DeleteFunc(item.EvidenceKeys, func(k string) bool { return !held[k] })
+		}
+		p.papers[i].reviewSet = &v1.ReviewSetCreateRequest{TopicId: topicID, PaperId: papers[paper], ReviewItems: items}
 	}
 	p.runWide = &v1.ReviewSetCreateRequest{TopicId: topicID, ReviewItems: rs.itemsOf("")}
 	p.warnings = append(p.warnings, rs.warnings...)
-	return p, nil
+	return p, p.whole()
+}
+
+// maxBody is the API's cap on a request body (go/server's
+// DefaultMaxBodyBytes), which service-api-standard keeps.
+const maxBody = 1 << 20
+
+// whole is an error for a plan the server would refuse only at its end, once
+// records it cannot take back are written: a vocabulary a frame names and the
+// plan lacks, which makes the run-wide set incomplete, or a body over the cap.
+func (p *plan) whole() error {
+	held := map[string]bool{}
+	for _, v := range p.vocabularies {
+		held[v.GetName()] = true
+	}
+	for _, f := range p.run.GetFrames() {
+		for _, e := range f.GetEntities() {
+			for _, field := range e.GetFields() {
+				if name := field.GetVocabulary(); name != "" && !held[name] {
+					return fmt.Errorf("frame %s names vocabulary %s, which the run folder does not hold as the run ended", f.GetVersion(), name)
+				}
+			}
+		}
+	}
+	bodies := []proto.Message{p.run, p.runWide}
+	for _, v := range p.vocabularies {
+		bodies = append(bodies, v)
+	}
+	for _, r := range p.papers {
+		bodies = append(bodies, r.result, r.reviewSet)
+	}
+	for _, b := range bodies {
+		doc, err := contract.Marshal(b)
+		if err != nil {
+			return err
+		}
+		if len(doc) > maxBody {
+			return fmt.Errorf("a %T of %d bytes is over the API's %d-byte cap", b, len(doc), maxBody)
+		}
+	}
+	return nil
 }
 
 // chooseState is the folder holding the run's final state and its schema
