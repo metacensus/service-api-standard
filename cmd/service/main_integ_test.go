@@ -55,7 +55,15 @@ func TestServiceConfig(t *testing.T) {
 		}
 	}))
 	t.Cleanup(fake.Close)
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL)
+	var doiPaths []string
+	doiFake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		doiPaths = append(doiPaths, r.URL.Path)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(doiFake.Close)
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
 	ts := httptest.NewServer(server.New(0, service.New(cfg), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
@@ -76,10 +84,15 @@ func TestServiceConfig(t *testing.T) {
 	}
 
 	t.Run("error - an unheld publication PubMed does not know is refused", func(t *testing.T) {
-		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: "10.1000/unknown"}, http.StatusUnprocessableEntity, nil)
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: "10.1000/unknown"}, http.StatusNotFound, nil)
 		got := queries()
 		if len(got) != 1 || got[0].Get("api_key") != "test-key" || got[0].Get("term") != `"10.1000/unknown"[doi]` {
 			t.Errorf("NCBI queries = %v, want one DOI search carrying the key", got)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(doiPaths) != 1 || doiPaths[0] != "/10.1000/unknown" {
+			t.Errorf("doi.org requests = %v, want the one DOI PubMed missed", doiPaths)
 		}
 	})
 
