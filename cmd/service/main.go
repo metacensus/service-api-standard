@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/doi"
 	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
@@ -51,7 +52,7 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
-	handlers := service.New(serviceConfig(pool, cfg, pubmed.DefaultBaseURL))
+	handlers := service.New(serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL))
 	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
@@ -66,9 +67,13 @@ const (
 	keyedRate   = 10
 )
 
+// doiRate is a modest courtesy to doi.org, which asks only for polite use.
+const doiRate = 5
+
 // serviceConfig is what the process serves; pubmedBase is the NCBI endpoint
-// its Resolver and Searcher call.
-func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase string) service.Config {
+// its Resolver and Searcher call, doiBase the doi.org endpoint its Resolver
+// falls back to.
+func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase string) service.Config {
 	perSecond := rate.Limit(unkeyedRate)
 	if cfg.NCBIAPIKey != "" {
 		perSecond = keyedRate
@@ -82,10 +87,15 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase string) se
 		HTTPClient: &http.Client{Timeout: ncbiTimeout},
 		Wait:       limiter.Wait,
 	})
+	doiProvider := doi.New(doi.Config{
+		BaseURL:    doiBase,
+		HTTPClient: &http.Client{Timeout: ncbiTimeout},
+		Wait:       rate.NewLimiter(doiRate, 1).Wait,
+	})
 	return service.Config{
 		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
 		Unsigned: postgres.NewUnsigned(pool),
-		Resolver: provider,
+		Resolver: service.Resolvers{provider, doiProvider},
 		Searcher: provider,
 	}
 }
