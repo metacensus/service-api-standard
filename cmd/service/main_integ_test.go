@@ -4,11 +4,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	contract "github.com/metacensus/library-api/go/contract"
@@ -32,18 +32,14 @@ const (
 
 var work = &v1.Publication{Doi: "10.1200/jco.2018.79.5780", Pmid: "30348537", Title: "DPYD genotyping"}
 
-type resolver struct{}
-
-func (resolver) Resolve(_ context.Context, doi, pmid string) (*v1.Publication, error) {
-	if doi == work.GetDoi() || pmid == work.GetPmid() {
-		return proto.Clone(work).(*v1.Publication), nil
-	}
-	return nil, service.ErrUnresolved
-}
-
 func TestServiceConfig(t *testing.T) {
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}})
-	cfg.Resolver = resolver{}
+	var ncbi []url.Values
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ncbi = append(ncbi, r.URL.Query())
+		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":[]}}`)
+	}))
+	t.Cleanup(fake.Close)
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
 	ts := httptest.NewServer(server.New(0, service.New(cfg), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
@@ -57,16 +53,10 @@ func TestServiceConfig(t *testing.T) {
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 
-	t.Run("success - an unsigned write carries no signature", func(t *testing.T) {
-		var created v1.Publication
-		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: work.GetDoi()}, http.StatusOK, &created)
-		if created.GetId() == "" || created.GetPmid() != work.GetPmid() {
-			t.Fatalf("created = %v, want the resolved work with an id", &created)
-		}
-		var got v1.Publication
-		call(t, ts, "/publication/"+created.GetId(), token, nil, http.StatusOK, &got)
-		if got.GetDoi() != work.GetDoi() {
-			t.Errorf("stored doi = %q, want %q", got.GetDoi(), work.GetDoi())
+	t.Run("error - an unheld publication reaches PubMed, which does not know it", func(t *testing.T) {
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: work.GetDoi()}, http.StatusUnprocessableEntity, nil)
+		if len(ncbi) != 1 || ncbi[0].Get("api_key") != "test-key" || ncbi[0].Get("term") != `"`+work.GetDoi()+`"[doi]` {
+			t.Errorf("NCBI queries = %v, want one DOI search carrying the key", ncbi)
 		}
 	})
 
