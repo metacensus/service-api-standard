@@ -175,3 +175,48 @@ func TestMigrate_BackfillsAuthorID(t *testing.T) {
 		t.Errorf("GetProp authorId = %q, %v, want %q", got.GetAuthorId(), err, ada.id)
 	}
 }
+
+func TestStore_EveryUserMember(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy, postgres.EveryUserMember())
+	ctx := context.Background()
+	ada, bob := enroll(t, s, "ada@example.test"), enroll(t, s, "bob@example.test")
+	adas := topicBy(t, s, ada)
+
+	members, err := s.ListMembers(ctx, adas.GetId())
+	if err != nil || len(members) != 2 {
+		t.Fatalf("ListMembers = %v, %v, want both users", members, err)
+	}
+	for _, m := range members {
+		if !m.GetJoined().AsTime().Equal(adas.GetRecorded().AsTime()) {
+			t.Errorf("member %s joined %v, want when the topic was recorded", m.GetId(), m.GetJoined())
+		}
+	}
+	if m, err := s.GetMember(ctx, adas.GetId(), bob.id); err != nil || m.GetId() != bob.id {
+		t.Errorf("GetMember(Bob) = %v, %v, want a member", m, err)
+	}
+	if _, err := s.GetMember(ctx, adas.GetId(), "user:unknown"); store.KindOf(err) != store.NotFound {
+		t.Errorf("GetMember(unknown user) = %v, want NotFound", err)
+	}
+	if _, err := s.GetMember(ctx, "missing", bob.id); store.KindOf(err) != store.NotFound {
+		t.Errorf("GetMember(missing topic) = %v, want NotFound", err)
+	}
+
+	if got, err := s.ListMemberTopics(ctx, bob.id); err != nil || len(got) != 1 || got[0].GetId() != adas.GetId() {
+		t.Errorf("ListMemberTopics(Bob) = %v, %v, want Ada's topic", got, err)
+	}
+	if got, err := s.ListMemberTopics(ctx, "user:unknown"); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("ListMemberTopics(unknown) = %v, %v, want empty", got, err)
+	}
+
+	off := postgres.New(pool, policy)
+	if got, err := off.ListMembers(ctx, adas.GetId()); err != nil || len(got) != 1 || got[0].GetId() != ada.id {
+		t.Errorf("ListMembers with the flag off = %v, %v, want Ada alone", got, err)
+	}
+	if got, err := off.ListMemberTopics(ctx, bob.id); err != nil || len(got) != 0 {
+		t.Errorf("ListMemberTopics(Bob) with the flag off = %v, %v, want none", got, err)
+	}
+	if _, err := off.GetMember(ctx, adas.GetId(), bob.id); store.KindOf(err) != store.NotFound {
+		t.Errorf("GetMember(Bob) with the flag off = %v, want NotFound", err)
+	}
+}

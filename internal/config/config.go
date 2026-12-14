@@ -29,6 +29,8 @@ type Config struct {
 	TrustedProxyHops int
 	// RateLimitDisabled turns off Login's and SignUp's rate limits.
 	RateLimitDisabled bool
+	// EveryUserMember makes every signed-in user a member of every topic. Staging only.
+	EveryUserMember bool
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -94,11 +96,19 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 		disabled = b
 	}
+	everyMember := false
+	if raw := strings.TrimSpace(getenv("EVERY_USER_MEMBER")); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			problems = append(problems, "EVERY_USER_MEMBER must be true or false (got "+strconv.Quote(raw)+")")
+		}
+		everyMember = b
+	}
 
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{TrustedProxyHops: hops, RateLimitDisabled: disabled, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 func isOrigin(s string) bool {

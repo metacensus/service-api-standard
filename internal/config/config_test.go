@@ -85,6 +85,16 @@ func TestLoad(t *testing.T) {
 			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, TrustedProxyHops: 2, RateLimitDisabled: true},
 		},
 		{
+			name:     "success - every user member",
+			override: map[string]string{"EVERY_USER_MEMBER": " true "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, EveryUserMember: true},
+		},
+		{
+			name:         "error - every user member not a boolean",
+			override:     map[string]string{"EVERY_USER_MEMBER": "yes"},
+			wantProblems: []string{`EVERY_USER_MEMBER must be true or false (got "yes")`},
+		},
+		{
 			name:         "error - hops missing",
 			override:     map[string]string{"TRUSTED_PROXY_HOPS": ""},
 			wantProblems: []string{"TRUSTED_PROXY_HOPS is required"},
