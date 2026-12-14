@@ -103,3 +103,40 @@ func validateTarget(ctx context.Context, tx pgx.Tx, p *v1.PropSigned) error {
 	}
 	return nil
 }
+
+// subjectPaper holds a prop's subject to its type without reading the store:
+// a paper type names a paper, whose id it returns, and no other type names
+// any, so it returns "".
+func subjectPaper(c *v1.Prop) (paperID string, err error) {
+	switch c.GetType() {
+	case v1.Prop_PaperScreen, v1.Prop_PaperEligible, v1.Prop_PaperExtractionComplete, v1.Prop_PaperIncludeMetaAnalysis:
+		if c.GetSubject().GetPaperId() == "" {
+			return "", store.InvalidContent
+		}
+		return c.GetSubject().GetPaperId(), nil
+	}
+	if c.GetSubject() != nil {
+		return "", store.InvalidContent
+	}
+	return "", nil
+}
+
+// validateSubject holds a prop's subject to its type: a paper type names a
+// paper held under the prop's topic, one whose content was removed included,
+// and no other type names any.
+func validateSubject(ctx context.Context, tx pgx.Tx, p *v1.PropSigned) error {
+	c := p.GetContent()
+	paperID, err := subjectPaper(c)
+	if err != nil || paperID == "" {
+		return err
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM papers WHERE topic_id = $1 AND id = $2)`,
+		c.GetTopicId(), paperID).Scan(&held); err != nil {
+		return err
+	}
+	if !held {
+		return store.InvalidContent
+	}
+	return nil
+}
