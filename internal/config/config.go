@@ -5,8 +5,11 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/metacensus/service-api-standard/internal/reviewseed"
 )
 
 const defaultPort = 3001
@@ -18,6 +21,8 @@ type Config struct {
 	AllowedOrigins []string
 	// NCBIAPIKey is optional and a secret; without it PubMed answers at NCBI's unkeyed rate.
 	NCBIAPIKey string
+	// ReviewSeed names the review dataset loaded at boot, one of reviewseed.Names; empty loads none.
+	ReviewSeed string
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -62,10 +67,15 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 	}
 
+	seed := strings.TrimSpace(getenv("REVIEW_SEED"))
+	if seed != "" && !slices.Contains(reviewseed.Names, seed) {
+		problems = append(problems, fmt.Sprintf("REVIEW_SEED must be one of %v or empty (got %q)", reviewseed.Names, seed))
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY"))}, nil
+	return &Config{Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 func isOrigin(s string) bool {

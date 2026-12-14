@@ -20,6 +20,7 @@ import (
 
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres"
+	"github.com/metacensus/service-api-standard/internal/reviewseed"
 	"github.com/metacensus/service-api-standard/internal/server"
 )
 
@@ -53,7 +54,15 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
-	handlers := service.New(serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL))
+	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
+	if cfg.ReviewSeed != "" {
+		// The methodology loads before the service starts; the questions, once the seeded topic exists.
+		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Reviews, logger, reviewseed.Interval, reviewseed.Window); err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+	}
+	handlers := service.New(svc)
 	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1

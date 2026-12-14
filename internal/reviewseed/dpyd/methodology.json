@@ -1,0 +1,708 @@
+{
+  "id": "methodology:01a273c8-5927-7a22-9f5d-2500d150fabd",
+  "name": "CPIC: Scoring evidence related to a major finding",
+  "version": "SOP 2026-09-22, draft questions 2026-12",
+  "sourceUrl": "https://api.clinpgx.org/v1/download/file/attachment/CPIC_SOP_09.22.2026.docx",
+  "unit": "major finding",
+  "scales": [
+    {
+      "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+      "name": "quality",
+      "options": [
+        {
+          "value": "Yes",
+          "label": "Yes",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Partially",
+          "label": "Partially",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Unclear",
+          "label": "Unclear",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "No",
+          "label": "No",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "NotRelevant",
+          "label": "Not relevant",
+          "definition": "",
+          "notApplicable": true
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-7a3e-b9de-e1cfbfc52a46",
+      "name": "support",
+      "options": [
+        {
+          "value": "Supports",
+          "label": "Supports the statement",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "DoesNotSupport",
+          "label": "Does not support the statement",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-7826-8933-acdc15ff01f7",
+      "name": "qualification",
+      "options": [
+        {
+          "value": "NoQualification",
+          "label": "No qualification",
+          "definition": "No qualification on statement is needed if few items in step 1 are rated as “partially,” “unclear,” or “no.”",
+          "notApplicable": false
+        },
+        {
+          "value": "SomeFlaws",
+          "label": "Some study quality flaws",
+          "definition": "Enough of the items in step 1 are rated “partially,” “unclear,” or “no” to introduce some uncertainty about the validity of the conclusions.",
+          "notApplicable": false
+        },
+        {
+          "value": "MajorFlaws",
+          "label": "Major study quality flaws",
+          "definition": "Enough of the items in step 1 are rated “partially,” “unclear,” or “no” to introduce serious uncertainty about the validity of the conclusions.",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-7193-9567-39e6106ca808",
+      "name": "designConduct",
+      "options": [
+        {
+          "value": "WellConducted",
+          "label": "Well designed and well conducted",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "SomeLimits",
+          "label": "Some quality limits",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "ImportantFlaws",
+          "label": "Important flaws in design or conduct",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-74d3-bea0-d09ee843ebb4",
+      "name": "sharedPatients",
+      "options": [
+        {
+          "value": "No",
+          "label": "No",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Shared",
+          "label": "Yes, two or more papers share a cohort",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "CannotTell",
+          "label": "Cannot tell from the papers",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-7ad8-aece-474a541e36d0",
+      "name": "consistency",
+      "options": [
+        {
+          "value": "Same",
+          "label": "They point the same way",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Mixed",
+          "label": "Some point another way",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Opposed",
+          "label": "They point different ways",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "OneStudy",
+          "label": "There is one study, so this cannot be judged",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-78a1-97ee-9bd26adf8d0a",
+      "name": "numberPower",
+      "options": [
+        {
+          "value": "Enough",
+          "label": "Enough studies and participants",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "FewStudies",
+          "label": "The number of studies is limited",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "LowPower",
+          "label": "The studies have limited power",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Both",
+          "label": "Both are limited",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-732a-9d08-9427e46a813f",
+      "name": "routinePractice",
+      "options": [
+        {
+          "value": "Yes",
+          "label": "Yes",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Partly",
+          "label": "Partly",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "No",
+          "label": "No",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "CannotTell",
+          "label": "Cannot tell from the papers",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-724e-b2d8-6f721fbe7ae8",
+      "name": "directness",
+      "options": [
+        {
+          "value": "Direct",
+          "label": "Yes, the same outcome and comparison",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Related",
+          "label": "A related outcome or comparison",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "CannotTell",
+          "label": "Cannot tell from the papers",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-7170-9109-0e7c21369f12",
+      "name": "chain",
+      "options": [
+        {
+          "value": "Covered",
+          "label": "Each link is covered",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Exposure",
+          "label": "The statement is about drug exposure or enzyme activity, not a health outcome",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Gap",
+          "label": "A link is not covered",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "CannotTell",
+          "label": "Cannot tell from the papers",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-77e7-8a70-b1a900f6f0d1",
+      "name": "missing",
+      "options": [
+        {
+          "value": "None",
+          "label": "Nothing I need is missing",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Missing",
+          "label": "Information I need is missing",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "CannotTell",
+          "label": "Cannot tell from the papers",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-776a-862f-032d4620f9d8",
+      "name": "enough",
+      "options": [
+        {
+          "value": "Enough",
+          "label": "Enough to determine the effect",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "NotEnough",
+          "label": "Not enough to assess the effect on health outcomes",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "NotSure",
+          "label": "I am not sure",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-707c-a52e-bb6310761b66",
+      "name": "grade",
+      "options": [
+        {
+          "value": "High",
+          "label": "High",
+          "definition": "Evidence includes consistent results from well-designed, well-conducted studies.",
+          "notApplicable": false
+        },
+        {
+          "value": "Moderate",
+          "label": "Moderate",
+          "definition": "Evidence is sufficient to determine effects, but the strength of the evidence is limited by the number, quality, or consistency of the individual studies; generalizability to routine practice; or indirect nature of the evidence.",
+          "notApplicable": false
+        },
+        {
+          "value": "Weak",
+          "label": "Weak",
+          "definition": "Evidence is insufficient to assess the effects on health outcomes because of limited number or power of studies, important flaws in their design or conduct, gaps in the chain of evidence, or lack of information.",
+          "notApplicable": false
+        }
+      ]
+    },
+    {
+      "scaleId": "scal:01a273c8-5927-7cd8-a65d-89df44c1a377",
+      "name": "strength",
+      "options": [
+        {
+          "value": "Strong",
+          "label": "Strong",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Moderate",
+          "label": "Moderate",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "Optional",
+          "label": "Optional",
+          "definition": "",
+          "notApplicable": false
+        },
+        {
+          "value": "NoRecommendation",
+          "label": "No recommendation",
+          "definition": "",
+          "notApplicable": false
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "mgrp:01a273c8-5927-73ab-8104-e8b404a82143",
+      "title": "Step 1: Quality of the study",
+      "scope": "Paper",
+      "source": "Evaluate the quality elements for individual studies as yes, no, partially, unclear, or not relevant.",
+      "criteria": [
+        {
+          "criterionId": "crit:01a273c8-5927-7895-9905-a530a5367f6d",
+          "name": "confounders",
+          "label": "Confounders and concomitant medications",
+          "prompt": "Does the paper report confounders and concomitant medications with possible drug interactions, and analyze and report their potential impact on the major finding?",
+          "source": "Confounders and use of concomitant medications with possible drug interactions are reported and potential impact on the major finding are analyzed and reported.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-73b8-b3fb-0d1cbc9806d9",
+          "name": "phenotype",
+          "label": "Phenotype assignment",
+          "prompt": "When the paper compares phenotype groups, are the phenotype assignments based on CPIC phenotype assignment or similar?",
+          "source": "Phenotype assignments (when comparing phenotype groups) are based on CPIC phenotype assignment or similar.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7d2b-9c54-3277a399310a",
+          "name": "steadyState",
+          "label": "Steady-state kinetics",
+          "prompt": "Where appropriate, are the reported data based on steady-state kinetics?",
+          "source": "Reported data are based on steady-state kinetics where appropriate.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7a18-a097-ed1ef61c091c",
+          "name": "sampleSize",
+          "label": "Sample size",
+          "prompt": "Is the sample size adequate to assess a difference between the genotype or phenotype groups, especially for a negative finding?",
+          "source": "Sample size adequate to assess difference between genotype/phenotype groups, especially for negative findings.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7703-8c30-1bb713f9baf3",
+          "name": "variantsScreened",
+          "label": "Variants screened",
+          "prompt": "Does the paper state all genetic variants screened?",
+          "source": "States all genetic variants screened",
+          "subgroup": "Adequate phenotyping or genotyping methods",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7e10-9c1b-98b4baf39d4d",
+          "name": "wildType",
+          "label": "Alleles tested for wild-type",
+          "prompt": "Are the alleles tested adequate to determine a “wild-type” genotype?",
+          "source": "Alleles tested are adequate to determine “wild-type” genotype",
+          "subgroup": "Adequate phenotyping or genotyping methods",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7fa2-985b-e4a298999b3d",
+          "name": "methods",
+          "label": "Phenotyping or genotyping method",
+          "prompt": "Does the paper use an adequate phenotyping or genotyping method?",
+          "source": "Adequate phenotyping or genotyping method used",
+          "subgroup": "Adequate phenotyping or genotyping methods",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7052-9f3b-3225d7efb4c1",
+          "name": "sampling",
+          "label": "Attainment of samples",
+          "prompt": "Were the samples attained appropriately?",
+          "source": "Appropriate attainment of samples",
+          "subgroup": "Adequate phenotyping or genotyping methods",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-72c1-94f7-d64704213b48",
+          "name": "alleleDefinitions",
+          "label": "Definition of * alleles",
+          "prompt": "If applicable, does the paper define how the * alleles are defined?",
+          "source": "Defines how * alleles defined, if applicable",
+          "subgroup": "Adequate phenotyping or genotyping methods",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7e41-97f7-0316c389e0f3",
+          "name": "genotypesFound",
+          "label": "Genotypes found",
+          "prompt": "Does the paper clearly state which genotypes were found in the study?",
+          "source": "Clearly states which genotypes were found in the study",
+          "subgroup": "Adequate phenotyping or genotyping methods",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7a8d-adba-9705fb421583",
+          "name": "ancestry",
+          "label": "Race and ancestry",
+          "prompt": "Is race and/or ancestry discussed and appropriately considered?",
+          "source": "Race and/or ancestry is discussed and appropriately considered.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7699-8c53-9e66c09e6506",
+          "name": "outcome",
+          "label": "Outcome definition",
+          "prompt": "Are the outcomes clearly defined and measured?",
+          "source": "Outcome definition clearly defined and measured.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7777-836e-ae39efb2c1de",
+          "name": "statistics",
+          "label": "Statistics",
+          "prompt": "Are the statistics performed on the major finding appropriate?",
+          "source": "Appropriate statistics performed.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7aa6-acf5-4aaa09332351",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        }
+      ]
+    },
+    {
+      "groupId": "mgrp:01a273c8-5927-7d99-856f-b86ac5a490d2",
+      "title": "Step 2: Support for the statement",
+      "scope": "Paper",
+      "source": "Rate how the individual study supports the major finding statement.",
+      "criteria": [
+        {
+          "criterionId": "crit:01a273c8-5927-71d9-af5b-609a0c2f95a6",
+          "name": "supports",
+          "label": "Support",
+          "prompt": "Does this paper support the statement?",
+          "source": "First, determine if the study supports the major finding statement or does not support it.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7a3e-b9de-e1cfbfc52a46",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7890-bf03-8399f608712f",
+          "name": "qualification",
+          "label": "Quality qualification",
+          "prompt": "Does study quality qualify that rating?",
+          "source": "Second, qualify the statement (if needed) based on the quality elements listed above.",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7826-8933-acdc15ff01f7",
+          "required": false,
+          "reason": "Optional",
+          "guidance": "Judge from the quality elements as a whole; the rating is never computed from a count of them."
+        }
+      ]
+    },
+    {
+      "groupId": "mgrp:01a273c8-5927-7157-8a27-5dc505bde33c",
+      "title": "Across the papers",
+      "scope": "Question",
+      "source": "",
+      "criteria": [
+        {
+          "criterionId": "crit:01a273c8-5927-7c05-a551-a80b9ed4198e",
+          "name": "designConduct",
+          "label": "Design and conduct",
+          "prompt": "Looking at your own paper ratings above, how would you describe the design and conduct of the studies?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7193-9567-39e6106ca808",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7ba9-ad00-25f727006712",
+          "name": "sharedPatients",
+          "label": "Shared patients",
+          "prompt": "Do any of these papers report the same patients?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-74d3-bea0-d09ee843ebb4",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7312-93be-b89ff19405c8",
+          "name": "consistency",
+          "label": "Consistency",
+          "prompt": "Do the studies' results point the same way?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7ad8-aece-474a541e36d0",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7d2e-b7bf-4844cc1a921a",
+          "name": "numberPower",
+          "label": "Number and power",
+          "prompt": "Are there enough studies, with enough participants, to assess the effect?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-78a1-97ee-9bd26adf8d0a",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7cca-b272-cc5d6f831a3c",
+          "name": "routinePractice",
+          "label": "Routine practice",
+          "prompt": "Do the study populations and settings resemble routine practice?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-732a-9d08-9427e46a813f",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-789b-a7a0-bc0017859ddd",
+          "name": "directness",
+          "label": "Direct or indirect",
+          "prompt": "Do the studies measure the outcome and comparison the statement names?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-724e-b2d8-6f721fbe7ae8",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7d46-8b5b-9e2699e79f53",
+          "name": "chain",
+          "label": "Chain of evidence",
+          "prompt": "Does the evidence cover each link between the finding and the health outcome?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-7170-9109-0e7c21369f12",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7c46-a410-f3727cf60d7a",
+          "name": "missing",
+          "label": "Missing information",
+          "prompt": "Is information you need to judge the studies missing?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-77e7-8a70-b1a900f6f0d1",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        },
+        {
+          "criterionId": "crit:01a273c8-5927-7a60-b6d8-75c60f635b39",
+          "name": "enough",
+          "label": "Enough to determine the effect",
+          "prompt": "Taking your answers above together, is the evidence enough to determine the effect?",
+          "source": "",
+          "subgroup": "",
+          "scaleId": "scal:01a273c8-5927-776a-862f-032d4620f9d8",
+          "required": false,
+          "reason": "Optional",
+          "guidance": ""
+        }
+      ]
+    }
+  ],
+  "grade": {
+    "criterionId": "crit:01a273c8-5927-7ec8-9083-39ce94f43790",
+    "name": "grade",
+    "label": "Evidence level",
+    "prompt": "Which grade does the evidence for this statement earn?",
+    "source": "Score each major finding statement based on all the evidence and studies that support that major finding.",
+    "subgroup": "",
+    "scaleId": "scal:01a273c8-5927-707c-a52e-bb6310761b66",
+    "required": true,
+    "reason": "Required",
+    "guidance": "Grade a negative finding from underpowered studies Weak."
+  },
+  "strengthScaleId": "scal:01a273c8-5927-7cd8-a65d-89df44c1a377"
+}
