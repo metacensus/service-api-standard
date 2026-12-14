@@ -22,8 +22,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/service
 
 # --- Runner stage ------------------------------------------------------------
-# Pinned by digest so a rebuild gets the same base; the nightly image scan
-# says when a newer one is due. Tag: alpine:3.25.
+# Pinned by digest so a rebuild gets the same base; Dependabot bumps the
+# digest and the nightly image scan catches a finding still unfixed.
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runner
 WORKDIR /app
 ENV PORT=3001
