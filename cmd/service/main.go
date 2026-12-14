@@ -25,7 +25,8 @@ import (
 
 const (
 	bootTimeout = 30 * time.Second
-	ncbiTimeout = 10 * time.Second
+	// providerTimeout bounds a request to a publication provider, PubMed or doi.org.
+	providerTimeout = 10 * time.Second
 )
 
 func main() {
@@ -84,12 +85,12 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		APIKey:  cfg.NCBIAPIKey,
 		Tool:    "service-api-standard",
 		// A hung NCBI fails the request instead of holding it.
-		HTTPClient: &http.Client{Timeout: ncbiTimeout},
+		HTTPClient: &http.Client{Timeout: providerTimeout},
 		Wait:       limiter.Wait,
 	})
 	doiProvider := doi.New(doi.Config{
 		BaseURL:    doiBase,
-		HTTPClient: &http.Client{Timeout: ncbiTimeout},
+		HTTPClient: &http.Client{Timeout: providerTimeout},
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
 	return service.Config{

@@ -83,7 +83,7 @@ func TestServiceConfig(t *testing.T) {
 		return append([]url.Values(nil), ncbi...)
 	}
 
-	t.Run("error - an unheld publication PubMed does not know is refused", func(t *testing.T) {
+	t.Run("error - a publication no provider knows is not found", func(t *testing.T) {
 		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Doi: "10.1000/unknown"}, http.StatusNotFound, nil)
 		got := queries()
 		if len(got) != 1 || got[0].Get("api_key") != "test-key" || got[0].Get("term") != `"10.1000/unknown"[doi]` {
@@ -106,6 +106,11 @@ func TestServiceConfig(t *testing.T) {
 		call(t, ts, "/publication/"+created.GetId(), token, nil, http.StatusOK, &got)
 		if got.GetDoi() != work.GetDoi() {
 			t.Errorf("stored doi = %q, want %q", got.GetDoi(), work.GetDoi())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(doiPaths) != 1 {
+			t.Errorf("doi.org requests = %v, want none beyond the earlier miss: PubMed holds this work", doiPaths)
 		}
 	})
 
