@@ -143,6 +143,12 @@ func TestProtocols_Conformance(t *testing.T) {
 	})
 }
 
+func TestReviews_Conformance(t *testing.T) {
+	storetest.RunReviews(t, storetest.ReviewsHarness{
+		Open: func(t *testing.T) store.Reviews { return postgres.NewReviews(pgtest.Shared(t)) },
+	})
+}
+
 func TestStore_ListsEmpty(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
