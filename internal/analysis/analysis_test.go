@@ -46,6 +46,9 @@ func (fakeStore) GetMember(_ context.Context, _, userID string) (*v1.Member, err
 type fakeAnalyses struct {
 	conversation.Store
 	sent []*v1.AnalysisMessage
+	// session is the sandbox its spec's session opened in; StatsPython, the
+	// spec's, by default.
+	session v1.AnalysisSandbox_Kind
 }
 
 func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ uint32) (*v1.AnalysisSpec, error) {
@@ -69,14 +72,18 @@ func (*fakeAnalyses) GetAnalysis(_ context.Context, _, id string) (*v1.Analysis,
 	return nil, store.NotFound
 }
 
-func (f *fakeAnalyses) SendAnalysisMessage(_ context.Context, m *v1.AnalysisMessage) error {
+func (f *fakeAnalyses) SendAnalysisMessage(_ context.Context, m *v1.AnalysisMessage) (v1.AnalysisSandbox_Kind, error) {
 	f.sent = append(f.sent, m)
 	m.Seq = uint32(len(f.sent))
-	return nil
+	if f.session == v1.AnalysisSandbox_Unspecified {
+		return v1.AnalysisSandbox_StatsPython, nil
+	}
+	return f.session, nil
 }
 
 func (f *fakeAnalyses) ReplyAnalysisMessage(ctx context.Context, m *v1.AnalysisMessage) error {
-	return f.SendAnalysisMessage(ctx, m)
+	_, err := f.SendAnalysisMessage(ctx, m)
+	return err
 }
 
 // as is ctx carrying caller, as the session middleware leaves it.
@@ -210,43 +217,45 @@ func TestMapErr(t *testing.T) {
 	}
 }
 
-// agent records each wake, and fails with err.
+// agent records each wake and the sandbox it names, and fails with err.
 type agent struct {
-	woke []*v1.AnalysisMessage
-	err  error
+	woke    []*v1.AnalysisMessage
+	sandbox v1.AnalysisSandbox_Kind
+	err     error
 }
 
 func (a *agent) Wake(_ context.Context, sandbox v1.AnalysisSandbox_Kind, m *v1.AnalysisMessage) error {
-	if sandbox != v1.AnalysisSandbox_StatsPython {
-		return errors.New("woken in " + sandbox.String())
-	}
 	a.woke = append(a.woke, m)
+	a.sandbox = sandbox
 	return a.err
 }
 
 func TestSendAnalysisMessage_WakesTheAgent(t *testing.T) {
+	send := &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}
 	cases := []struct {
 		name    string
 		req     *v1.AnalysisMessageSendRequest
+		session v1.AnalysisSandbox_Kind // the sandbox the store's write returns
 		err     error
 		woken   int
 		wantLog bool
 	}{
-		{"success - the stored message, in the spec's sandbox", &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}, nil, 1, false},
-		{"success - an agent that fails leaves the send stored, and is logged", &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}, errors.New("temporal down"), 1, true},
-		{"error - a refused send wakes nothing", &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID}, nil, 0, false},
+		{"success - the stored message, in the session's sandbox", send, v1.AnalysisSandbox_StatsPython, nil, 1, false},
+		{"success - the session's sandbox, not the spec's as read before the write", send, v1.AnalysisSandbox_StatsR, nil, 1, false},
+		{"success - an agent that fails leaves the send stored, and is logged", send, v1.AnalysisSandbox_StatsPython, errors.New("temporal down"), 1, true},
+		{"error - a refused send wakes nothing", &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID}, v1.AnalysisSandbox_StatsPython, nil, 0, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			ag := &agent{err: tc.err}
-			r := New(Config{Store: fakeStore{}, Analyses: &fakeAnalyses{}, Agent: ag, Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+			r := New(Config{Store: fakeStore{}, Analyses: &fakeAnalyses{session: tc.session}, Agent: ag, Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
 			got, err := r.SendAnalysisMessage(as(t, member), tc.req)
 			if len(ag.woke) != tc.woken {
 				t.Fatalf("woke %d times, want %d", len(ag.woke), tc.woken)
 			}
-			if tc.woken == 1 && (err != nil || ag.woke[0] != got || got.GetSeq() != 1) {
-				t.Errorf("send = %v, %v; woke with %v, want the stored message", got, err, ag.woke[0])
+			if tc.woken == 1 && (err != nil || ag.woke[0] != got || got.GetSeq() != 1 || ag.sandbox != tc.session) {
+				t.Errorf("send = %v, %v; woke with %v in %s, want the stored message in %s", got, err, ag.woke[0], ag.sandbox, tc.session)
 			}
 			if logged := strings.Contains(logs.String(), "analysis_agent_unwoken"); logged != tc.wantLog {
 				t.Errorf("logged = %v, want %v: %s", logged, tc.wantLog, logs.String())

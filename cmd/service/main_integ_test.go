@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	contract "github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -79,7 +82,7 @@ func TestServiceConfig(t *testing.T) {
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg, "", nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, "", "", nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -318,16 +321,22 @@ func (reviewer) Review(_ context.Context, token string) (string, error) {
 
 const (
 	statsAgent = "system:serviceaccount:staging:stats-agent"
-	// workerToken is JWT-shaped, as a projected token is.
-	workerToken = "h.worker.s"
+	audience   = "service-api-standard"
 )
+
+// workerToken carries the claims of the worker's projected token, unsigned:
+// reviewer stands in for the signature's check.
+var workerToken = func() string {
+	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": statsAgent, "exp": time.Now().Add(time.Hour).Unix()})
+	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
+}()
 
 // The worker bound to every spec's session reads the conversation and
 // replies, and reaches nothing its binding does not name.
 func TestWorkerAdmission(t *testing.T) {
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, reviewer{}, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, audience, reviewer{}, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -376,6 +385,14 @@ func TestWorkerAdmission(t *testing.T) {
 			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
 		}}, http.StatusOK, &closed)
 		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(closed.GetId())+"/message", workerToken, nil, http.StatusForbidden, nil)
+		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		unopened := store.NewID(store.AnalysisID)
+		if err := cfg.Analyses.CreateAnalysis(t.Context(), &v1.Analysis{Id: unopened, TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), SpecRevision: 1, Status: v1.Analysis_Running}, statsAgent); err != nil {
+			t.Fatal(err)
+		}
+		call(t, ts, topicPath+"/analysis/"+url.PathEscape(unopened), workerToken, &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: unopened}, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/run/"+url.PathEscape(store.NewID(store.RunID))+"/result", workerToken, nil, http.StatusForbidden, nil)
 		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/analysis-spec", workerToken, nil, http.StatusForbidden, nil)
@@ -384,7 +401,7 @@ func TestWorkerAdmission(t *testing.T) {
 	})
 
 	t.Run("error - a token the review refuses", func(t *testing.T) {
-		call(t, ts, specPath+"/message", "h.forged.s", nil, http.StatusUnauthorized, nil)
+		call(t, ts, specPath+"/message", strings.TrimSuffix(workerToken, ".s")+".forged", nil, http.StatusUnauthorized, nil)
 	})
 
 	t.Run("error - a member's reply", func(t *testing.T) {

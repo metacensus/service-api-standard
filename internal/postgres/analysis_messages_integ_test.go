@@ -35,9 +35,11 @@ func (c *chat) message(role v1.AnalysisMessage_Role, text string) *v1.AnalysisMe
 	return &v1.AnalysisMessage{TopicId: c.topicID, AnalysisSpecId: c.specID, Role: role, Text: text}
 }
 
-func (c *chat) send(text string) (*v1.AnalysisMessage, error) {
+// send returns the message stored and the sandbox of the spec's session.
+func (c *chat) send(text string) (*v1.AnalysisMessage, v1.AnalysisSandbox_Kind, error) {
 	m := c.message(v1.AnalysisMessage_Member, text)
-	return m, c.as.SendAnalysisMessage(c.t.Context(), m)
+	sandbox, err := c.as.SendAnalysisMessage(c.t.Context(), m)
+	return m, sandbox, err
 }
 
 func (c *chat) revise(sandbox v1.AnalysisSandbox_Kind) error {
@@ -63,9 +65,9 @@ func TestAnalyses_Conversation(t *testing.T) {
 		if got := c.list(0); len(got) != 0 {
 			t.Fatalf("a spec with no session lists %v, want none", got)
 		}
-		first, err := c.send("why two studies?")
-		if err != nil {
-			t.Fatal(err)
+		first, sandbox, err := c.send("why two studies?")
+		if err != nil || sandbox != v1.AnalysisSandbox_StatsPython {
+			t.Fatalf("send = %s, %v, want the session opened in StatsPython", sandbox, err)
 		}
 		reply := c.message(v1.AnalysisMessage_Agent, "the third is a duplicate")
 		if err := c.as.ReplyAnalysisMessage(t.Context(), reply); err != nil {
@@ -84,21 +86,21 @@ func TestAnalyses_Conversation(t *testing.T) {
 
 	t.Run("error - the first message without a sandbox is refused and opens nothing", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_Unspecified)
-		if _, err := c.send("hello"); store.KindOf(err) != conversation.SandboxRequired {
+		if _, _, err := c.send("hello"); store.KindOf(err) != conversation.SandboxRequired {
 			t.Fatalf("send = %v, want SandboxRequired", err)
 		}
 		if err := c.revise(v1.AnalysisSandbox_StatsR); err != nil {
 			t.Fatalf("a revision naming a sandbox, with no session open = %v, want accepted", err)
 		}
-		if m, err := c.send("hello"); err != nil || m.GetSeq() != 1 {
-			t.Errorf("send after naming a sandbox = %v, %v, want seq 1", m, err)
+		if m, sandbox, err := c.send("hello"); err != nil || m.GetSeq() != 1 || sandbox != v1.AnalysisSandbox_StatsR {
+			t.Errorf("send after naming a sandbox = %v, %s, %v, want seq 1 in StatsR", m, sandbox, err)
 		}
 	})
 
 	t.Run("error - an unknown spec", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
 		c.specID = store.NewID(store.AnalysisSpecID)
-		if _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
+		if _, _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
 			t.Errorf("send = %v, want NotFound", err)
 		}
 		if _, err := c.as.ListAnalysisMessages(t.Context(), c.topicID, c.specID, 0); store.KindOf(err) != store.NotFound {
@@ -109,7 +111,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 	t.Run("error - another topic's spec", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
 		c.topicID = store.NewID(store.TopicID)
-		if _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
+		if _, _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
 			t.Errorf("send = %v, want NotFound", err)
 		}
 	})
@@ -123,7 +125,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 
 	t.Run("error - a proposal is held to the spec's latest revision and the session's sandbox", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
-		if _, err := c.send("hello"); err != nil {
+		if _, _, err := c.send("hello"); err != nil {
 			t.Fatal(err)
 		}
 		propose := func(base uint32, sandbox v1.AnalysisSandbox_Kind) error {
@@ -154,7 +156,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 
 	t.Run("error - once a session opens, a revision keeps its sandbox", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
-		if _, err := c.send("hello"); err != nil {
+		if _, _, err := c.send("hello"); err != nil {
 			t.Fatal(err)
 		}
 		for _, sb := range []v1.AnalysisSandbox_Kind{v1.AnalysisSandbox_StatsR, v1.AnalysisSandbox_Unspecified} {
@@ -212,7 +214,7 @@ func TestAnalyses_SessionReaches(t *testing.T) {
 			t.Fatal(err)
 		}
 		if open {
-			if err := as.SendAnalysisMessage(ctx, &v1.AnalysisMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
+			if _, err := as.SendAnalysisMessage(ctx, &v1.AnalysisMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
 				t.Fatal(err)
 			}
 		}
