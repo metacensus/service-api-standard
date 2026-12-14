@@ -183,6 +183,36 @@ func TestServiceConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("success - an analysis spec created on a topic reads back, and an analysis waits for its runner", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		topicPath := "/topic/" + url.PathEscape(held.GetId())
+		in := func(field string) *v1.AnalysisFilter {
+			return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+		}
+		var created, got v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &created)
+		specPath := topicPath + "/analysis-spec/" + url.PathEscape(created.GetId())
+		call(t, ts, specPath, token, nil, http.StatusOK, &got)
+		if !proto.Equal(&got, &created) {
+			t.Errorf("read back %v, want the created %v", &got, &created)
+		}
+		var confirmation v1.AnalysisConfirmation
+		call(t, ts, specPath+"/confirmation", token, &v1.AnalysisConfirmationSetRequest{
+			TopicId: held.GetId(), AnalysisSpecId: created.GetId(), Revision: 1,
+		}, http.StatusOK, &confirmation)
+		call(t, ts, specPath, token, nil, http.StatusOK, &got)
+		if !proto.Equal(got.GetConfirmation(), &confirmation) {
+			t.Errorf("read back confirmation %v, want %v", got.GetConfirmation(), &confirmation)
+		}
+		call(t, ts, topicPath+"/analysis", token, &v1.AnalysisCreateRequest{
+			TopicId: held.GetId(), AnalysisSpecId: created.GetId(), SpecRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython,
+		}, http.StatusServiceUnavailable, nil)
+	})
+
 	t.Run("success - a review route is served behind a session", func(t *testing.T) {
 		call(t, ts, "/methodology", "", nil, http.StatusUnauthorized, nil)
 		call(t, ts, "/methodology", token, nil, http.StatusOK, &v1.MethodologyList{})
