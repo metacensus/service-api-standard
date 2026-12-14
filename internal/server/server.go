@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/klauspost/compress/gzhttp"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 )
@@ -34,7 +35,13 @@ func New(port int, api Registrar, logger *slog.Logger) *Server {
 	return &Server{port: port, api: api, logger: logger}
 }
 
-// Handler serves the API under routes.Prefix, behind logging and recovery.
+// Handler serves the API under routes.Prefix, behind logging, compression and
+// recovery.
+//
+// A response is gzipped when the client accepts it: a run's Result, Vocabulary
+// or ReviewSet is megabytes of JSON, and its time on the wire, not its read,
+// is most of what a reader waits for. gzhttp passes small and binary bodies
+// through as written. The log counts the bytes sent.
 //
 // /healthz sits outside the prefix and touches nothing, so a database outage
 // cannot fail the process's liveness.
@@ -52,7 +59,7 @@ func (s *Server) Handler() http.Handler {
 	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
 	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue})
 
-	return s.requestLogger(s.recoverPanic(mux))
+	return s.requestLogger(gzhttp.GzipHandler(s.recoverPanic(mux)))
 }
 
 // RunBodyBytes caps the body of a run write that carries a paper's records: a

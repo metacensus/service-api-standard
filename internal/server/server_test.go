@@ -1,8 +1,10 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -225,6 +227,67 @@ func TestServer_BodyCaps(t *testing.T) {
 			want := fmt.Sprintf("exceeds %d bytes", tt.cap)
 			if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "body_too_large") || !strings.Contains(rec.Body.String(), want) {
 				t.Errorf("%d bytes = %d %s, want 413 body_too_large naming %q", tt.cap+1, rec.Code, rec.Body.String(), want)
+			}
+		})
+	}
+}
+
+// sizable mounts one route that answers with a JSON body of n bytes.
+type sizable struct{ body string }
+
+func (s sizable) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
+	mux.Method(http.MethodGet, rt.Prefix+"/big", http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, s.body)
+		}))
+}
+
+func TestServer_Compression(t *testing.T) {
+	big := `{"items":[` + strings.Repeat(`{"field":"value","evidenceKeys":["k"]},`, 2000) + `{}]}`
+	tests := []struct {
+		name     string
+		body     string
+		accept   string
+		wantGzip bool
+	}{
+		{name: "success - a large JSON body is gzipped when the client accepts it", body: big, accept: "gzip", wantGzip: true},
+		{name: "success - a large JSON body is sent as is when the client does not", body: big, accept: "identity", wantGzip: false},
+		{name: "success - a small JSON body is sent as is", body: `{"ok":true}`, accept: "gzip", wantGzip: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(New(0, sizable{tt.body}, slog.New(slog.DiscardHandler)).Handler())
+			t.Cleanup(ts.Close)
+			req, err := http.NewRequest(http.MethodGet, ts.URL+routes.Prefix+"/big", nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			// Set by hand, so the transport hands back the body as sent.
+			req.Header.Set("Accept-Encoding", tt.accept)
+
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			defer resp.Body.Close()
+
+			var body io.Reader = resp.Body
+			if gotGzip := resp.Header.Get("Content-Encoding") == "gzip"; gotGzip != tt.wantGzip {
+				t.Fatalf("Content-Encoding = %q, want gzip %v", resp.Header.Get("Content-Encoding"), tt.wantGzip)
+			} else if gotGzip {
+				zr, err := gzip.NewReader(resp.Body)
+				if err != nil {
+					t.Fatalf("gzip.NewReader: %v", err)
+				}
+				body = zr
+			}
+			got, err := io.ReadAll(body)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			if string(got) != tt.body {
+				t.Errorf("body differs from what the handler wrote: got %d bytes, want %d", len(got), len(tt.body))
 			}
 		})
 	}
