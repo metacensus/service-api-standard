@@ -175,3 +175,35 @@ func TestMigrate_BackfillsAuthorID(t *testing.T) {
 		t.Errorf("GetProp authorId = %q, %v, want %q", got.GetAuthorId(), err, ada.id)
 	}
 }
+
+func TestStore_EveryUserMember(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy, postgres.EveryUserMember())
+	ctx := context.Background()
+	ada, bob := enroll(t, s, "ada@example.test"), enroll(t, s, "bob@example.test")
+	adas := topicBy(t, s, ada)
+
+	members, err := s.ListMembers(ctx, adas.GetId())
+	if err != nil || len(members) != 2 {
+		t.Fatalf("ListMembers = %v, %v, want both users", members, err)
+	}
+	for _, m := range members {
+		if !m.GetJoined().AsTime().Equal(adas.GetRecorded().AsTime()) {
+			t.Errorf("member %s joined %v, want when the topic was recorded", m.GetId(), m.GetJoined())
+		}
+	}
+	if m, err := s.GetMember(ctx, adas.GetId(), bob.id); err != nil || m.GetId() != bob.id {
+		t.Errorf("GetMember(Bob) = %v, %v, want a member", m, err)
+	}
+	if _, err := s.GetMember(ctx, adas.GetId(), "user:unknown"); store.KindOf(err) != store.NotFound {
+		t.Errorf("GetMember(unknown user) = %v, want NotFound", err)
+	}
+	if _, err := s.GetMember(ctx, "missing", bob.id); store.KindOf(err) != store.NotFound {
+		t.Errorf("GetMember(missing topic) = %v, want NotFound", err)
+	}
+
+	off := postgres.New(pool, policy)
+	if _, err := off.GetMember(ctx, adas.GetId(), bob.id); store.KindOf(err) != store.NotFound {
+		t.Errorf("GetMember(Bob) with the flag off = %v, want NotFound", err)
+	}
+}

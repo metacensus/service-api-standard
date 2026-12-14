@@ -54,6 +54,10 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
+	if cfg.EveryUserMember {
+		logger.Warn("EVERY_USER_MEMBER is on: every signed-in user is a member of every topic; staging only, never production",
+			slog.String("event", "every_user_member"))
+	}
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
 	if cfg.ReviewSeed != "" {
 		// The methodology loads before the service starts; the questions, once the seeded topic exists.
@@ -103,7 +107,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
 	return service.Config{
-		Store:     postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
+		Store:     postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
 		Unsigned:  postgres.NewUnsigned(pool),
 		Bytes:     postgres.NewBytes(pool),
 		Protocols: postgres.NewProtocols(pool),
@@ -117,6 +121,13 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 			TrustedProxyHops: cfg.TrustedProxyHops,
 		},
 	}
+}
+
+func storeOptions(cfg *config.Config) []postgres.Option {
+	if cfg.EveryUserMember {
+		return []postgres.Option{postgres.EveryUserMember()}
+	}
+	return nil
 }
 
 func openDatabase(ctx context.Context, url string) (*pgxpool.Pool, error) {

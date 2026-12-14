@@ -22,12 +22,28 @@ import (
 type Store struct {
 	pool   *pgxpool.Pool
 	policy signing.Policy
+	// everyUserMember makes every enrolled user a member of every topic; see EveryUserMember.
+	everyUserMember bool
 }
+
+// Option configures a Store.
+type Option func(*Store)
+
+// EveryUserMember makes ListMembers and GetMember treat every enrolled user as a
+// member of every topic, joined when the topic was recorded. It is for staging
+// only, until membership is recorded (metacensus/library-api#132).
+func EveryUserMember() Option { return func(s *Store) { s.everyUserMember = true } }
 
 var _ store.Store = (*Store)(nil)
 
 // New returns a Store over pool; Migrate must already have run.
-func New(pool *pgxpool.Pool, policy signing.Policy) *Store { return &Store{pool: pool, policy: policy} }
+func New(pool *pgxpool.Pool, policy signing.Policy, opts ...Option) *Store {
+	s := &Store{pool: pool, policy: policy}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
 
 func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey, passwordHash string) error {
 	const op = "EnrollUser"
@@ -127,7 +143,27 @@ func (s *Store) ListMembers(ctx context.Context, topicID string) ([]*v1.Member, 
 	if err != nil {
 		return nil, err
 	}
+	if s.everyUserMember {
+		return s.allUsersAsMembers(ctx, "ListMembers", m)
+	}
 	return []*v1.Member{m}, nil
+}
+
+// allUsersAsMembers lists every enrolled user as joined when the topic was recorded.
+func (s *Store) allUsersAsMembers(ctx context.Context, op string, author *v1.Member) ([]*v1.Member, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM users ORDER BY id`)
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	members := make([]*v1.Member, 0, len(ids))
+	for _, id := range ids {
+		members = append(members, &v1.Member{Id: id, Joined: author.GetJoined()})
+	}
+	return members, nil
 }
 
 func (s *Store) GetMember(ctx context.Context, topicID, userID string) (*v1.Member, error) {
@@ -135,10 +171,19 @@ func (s *Store) GetMember(ctx context.Context, topicID, userID string) (*v1.Memb
 	if err != nil {
 		return nil, err
 	}
-	if m.GetId() != userID {
-		return nil, store.NotFound
+	if m.GetId() == userID {
+		return m, nil
 	}
-	return m, nil
+	if s.everyUserMember {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+			return nil, fail("GetMember", err)
+		}
+		if exists {
+			return &v1.Member{Id: userID, Joined: m.GetJoined()}, nil
+		}
+	}
+	return nil, store.NotFound
 }
 
 func (s *Store) CreateProp(ctx context.Context, callerID string, record *v1.PropSigned) error {
