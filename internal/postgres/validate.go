@@ -26,10 +26,16 @@ func validateVote(callerID string, v *v1.VoteSigned) error {
 	return nil
 }
 
-// validatePublication refuses a publication with neither external id.
+// validatePublication refuses a publication with neither a DOI nor a PMID, and
+// an identifier that names no scheme or holds no value.
 func validatePublication(p *v1.Publication) error {
 	if p.GetDoi() == "" && p.GetPmid() == "" {
 		return store.InvalidContent
+	}
+	for _, id := range p.GetIdentifiers() {
+		if id.GetScheme() == v1.Identifier_Unspecified || id.GetValue() == "" {
+			return store.InvalidContent
+		}
 	}
 	return nil
 }
