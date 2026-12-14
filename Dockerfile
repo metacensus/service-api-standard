@@ -22,7 +22,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/service
 
 # --- Runner stage ------------------------------------------------------------
-FROM alpine:3.23 AS runner
+FROM alpine:3.24 AS runner
 WORKDIR /app
 ENV PORT=3001
 
