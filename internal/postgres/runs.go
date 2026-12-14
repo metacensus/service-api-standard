@@ -55,10 +55,11 @@ func (r *Runs) ListResults(ctx context.Context, topicID, runID, paperID string) 
 }
 
 // ListResultSummaries builds each summary in the query, counting a result's
-// rows with jsonb_array_length and never returning them.
+// rows with jsonb_array_length and never returning them; id and paper_id come
+// from their columns, so the record is read for three fields only.
 func (r *Runs) ListResultSummaries(ctx context.Context, topicID, runID, paperID string) ([]*v1.ResultSummary, error) {
 	return many(ctx, r.pool, "ListResultSummaries", func() *v1.ResultSummary { return &v1.ResultSummary{} },
-		`SELECT jsonb_strip_nulls(jsonb_build_object('id', x.record->'id', 'recorded', x.record->'recorded', 'paperId', x.record->'paperId',
+		`SELECT jsonb_strip_nulls(jsonb_build_object('id', x.id, 'recorded', x.record->'recorded', 'paperId', x.paper_id,
 			'schemaVersion', x.record->'schemaVersion', 'rows', jsonb_array_length(COALESCE(x.record->'rows', '[]'::jsonb))))
 		FROM run_results x JOIN runs ON runs.id = x.run_id
 		WHERE x.run_id = $1 AND runs.topic_id = $2 AND ($3 = '' OR x.paper_id = $3) ORDER BY x.seq`, runID, topicID, paperID)
