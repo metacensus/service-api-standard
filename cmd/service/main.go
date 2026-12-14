@@ -25,6 +25,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
 	"github.com/metacensus/service-api-standard/internal/server"
+	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
 const (
@@ -69,7 +70,14 @@ func run(logger *slog.Logger) int {
 			return 1
 		}
 	}
-	if err := server.New(cfg.Port, api(svc), logger).Run(ctx); err != nil {
+	var reviewer worker.Reviewer
+	if cfg.AnalysisWorker != "" {
+		if reviewer, err = worker.InCluster(cfg.AnalysisWorkerAudience); err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+	}
+	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, reviewer), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -129,17 +137,27 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 }
 
 // api is svc's handlers, with the analysis routes go/service leaves to this
-// service served by internal/analysis.
-func api(svc service.Config) analysis.Mount {
+// service served by internal/analysis. A worker, when identity is set, is
+// bound to every spec's session, verified by reviewer: it reaches the routes
+// worker.Reads names, as a member reaches them.
+func api(svc service.Config, identity string, reviewer worker.Reviewer) analysis.Mount {
+	var admit func(rpc string) func(http.Handler) http.Handler
+	if identity != "" {
+		admit = (&worker.Admission{Identity: identity, Reviewer: reviewer, Users: svc.Sessions}).Middleware
+		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
+		svc.Store = worker.Members{Store: svc.Store}
+	}
 	handlers := service.New(svc)
 	return analysis.Mount{
 		Handlers: handlers,
 		Sessions: svc.Sessions,
+		Admit:    admit,
 		Routes: analysis.New(analysis.Config{
 			Store:    svc.Store,
 			Analyses: svc.Analyses.(conversation.Store),
 			Handlers: handlers,
 			Now:      svc.Now,
+			Worker:   identity,
 		}),
 	}
 }
