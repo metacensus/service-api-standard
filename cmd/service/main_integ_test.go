@@ -23,6 +23,7 @@ import (
 	"github.com/metacensus/library-api/go/signing"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
@@ -134,12 +135,39 @@ func TestServiceConfig(t *testing.T) {
 
 		pdf := []byte("%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n")
 		sum := sha256.Sum256(pdf)
-		content := &v1.PublicationFile{PublicationVersionId: version.GetId(), Sha256: hex.EncodeToString(sum[:])}
-		interp, sig := me.Sign(content)
+		content := &v1.PublicationFile{PublicationVersionId: version.GetId(), Sha256: hex.EncodeToString(sum[:]), Name: wrapperspb.String("Smith 2021 accepted.pdf")}
 		var file v1.PublicationFileSigned
-		call(t, ts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
-			PublicationVersionId: version.GetId(), Content: content, Interpretation: interp, UserSignature: sig, Bytes: pdf,
-		}, http.StatusOK, &file)
+		upload := func(who *signtest.Participant, token string, content *v1.PublicationFile, out *v1.PublicationFileSigned) {
+			t.Helper()
+			interp, sig := who.Sign(content)
+			call(t, ts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
+				PublicationVersionId: version.GetId(), Content: content, Interpretation: interp, UserSignature: sig, Bytes: pdf,
+			}, http.StatusOK, out)
+		}
+		upload(me, token, content, &file)
+		var self v1.UserSigned
+		call(t, ts, "/self", token, nil, http.StatusOK, &self)
+		if file.GetAuthorId() == "" || file.GetAuthorId() != self.GetId() {
+			t.Errorf("authorId = %q, want the caller %q", file.GetAuthorId(), self.GetId())
+		}
+		if file.GetContent().GetName().GetValue() != "Smith 2021 accepted.pdf" {
+			t.Errorf("content.name = %v, want the uploader's", file.GetContent().GetName())
+		}
+
+		other := signtest.New(t, rpID, origin)
+		bob := &v1.User{Name: "Bob", Email: "bob@wiring.invalid", Country: "GB"}
+		bobInterp, bobSig := other.Sign(bob)
+		var bobSession v1.Session
+		call(t, ts, "/signup", "", &v1.SignUpRequest{
+			Content: bob, Password: "correct horse battery staple", Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
+		}, http.StatusOK, &bobSession)
+		var again v1.PublicationFileSigned
+		upload(other, bobSession.GetToken(), &v1.PublicationFile{
+			PublicationVersionId: version.GetId(), Sha256: content.GetSha256(), Name: wrapperspb.String("bobs copy.pdf"),
+		}, &again)
+		if !proto.Equal(&again, &file) {
+			t.Errorf("a second user's repeat upload answered %v, want the first file %v: first name and uploader kept", &again, &file)
+		}
 
 		req, err := http.NewRequest(http.MethodGet, ts.URL+routes.Prefix+"/publication/"+pub.GetId()+"/file/"+file.GetId(), nil)
 		if err != nil {
