@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,11 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Reviews is store.Reviews over the tables of methodologies, questions and
-// their members' holds, answers and grades. A question's holders are derived on
-// every read. Every write locks its question's row first, so the writes of one
-// question run one at a time and a submission is checked against the answers it
-// submits.
+// Reviews is store.Reviews over Postgres.
 type Reviews struct {
 	pool *pgxpool.Pool
 }
@@ -65,6 +60,9 @@ func (r *Reviews) CreateQuestion(ctx context.Context, record *v1.Question) error
 
 func (r *Reviews) GetQuestion(ctx context.Context, topicID, questionID string) (*v1.Question, error) {
 	const op = "GetQuestion"
+	if questionID == "" {
+		return nil, store.NotFound
+	}
 	var out []*v1.Question
 	err := r.read(ctx, op, func(tx pgx.Tx) (err error) {
 		out, err = questionsOf(ctx, tx, op, topicID, questionID)
@@ -97,18 +95,16 @@ func (r *Reviews) SetHold(ctx context.Context, record *v1.Hold) error {
 	if err != nil {
 		return fail(op, err)
 	}
-	return fail(op, pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		if _, _, err := lock(ctx, tx, record.GetTopicId(), record.GetQuestionId()); err != nil {
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		if err := lock(ctx, tx, record.GetTopicId(), record.GetQuestionId()); err != nil {
 			return err
 		}
 		if !record.GetHeld() {
-			var holds, submitted bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM holds WHERE question_id = $1 AND user_id = $2),
-				EXISTS (SELECT 1 FROM grades WHERE question_id = $1 AND user_id = $2 AND submitted)`,
-				record.GetQuestionId(), record.GetUserId()).Scan(&holds, &submitted); err != nil {
+			exists, _, submitted, err := standing(ctx, tx, record.GetQuestionId(), record.GetUserId())
+			if err != nil {
 				return err
 			}
-			if !holds {
+			if !exists {
 				return nil
 			}
 			if submitted {
@@ -128,7 +124,7 @@ func (r *Reviews) SetAnswer(ctx context.Context, record *v1.Answer) error {
 	if err != nil {
 		return fail(op, err)
 	}
-	return fail(op, pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
 		q, m, err := writable(ctx, tx, record.GetTopicId(), record.GetQuestionId(), record.GetUserId())
 		if err != nil {
 			return err
@@ -165,7 +161,7 @@ func (r *Reviews) SetGrade(ctx context.Context, record *v1.Grade) error {
 	if err != nil {
 		return fail(op, err)
 	}
-	return fail(op, pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
 		q, m, err := writable(ctx, tx, record.GetTopicId(), record.GetQuestionId(), record.GetUserId())
 		if err != nil {
 			return err
@@ -206,6 +202,10 @@ func (r *Reviews) ListGrades(ctx context.Context, topicID, questionID, callerID,
 	return out, err
 }
 
+// writeTx is Read Committed, which every write needs: each statement after a
+// question's lock sees what the writes before it committed.
+var writeTx = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+
 // read runs fn over one snapshot, so a question and its holders, or the read
 // rule and the records it limits, are read together.
 func (r *Reviews) read(ctx context.Context, op string, fn func(tx pgx.Tx) error) error {
@@ -230,9 +230,6 @@ func questionsOf(ctx context.Context, db queryer, op, topicID, questionID string
 	})
 	if err != nil {
 		return nil, fail(op, err)
-	}
-	if questions == nil {
-		return []*v1.Question{}, nil
 	}
 
 	// A holder's submitted is the submitted of that member's grade.
@@ -282,10 +279,8 @@ func questionsOf(ctx context.Context, db queryer, op, topicID, questionID string
 	return questions, nil
 }
 
-// readsOnlyOwn reports whether callerID has a review of the topic pending,
-// which limits them to their own records on every question of it: a question of
-// the topic they hold and have not submitted their grade for. NotFound if the
-// topic holds no such question.
+// readsOnlyOwn applies question.proto's read rule; NotFound if the topic holds no
+// such question.
 func readsOnlyOwn(ctx context.Context, db queryer, topicID, questionID, callerID string) (bool, error) {
 	var found, own bool
 	err := db.QueryRow(ctx, `SELECT
@@ -303,12 +298,44 @@ func readsOnlyOwn(ctx context.Context, db queryer, topicID, questionID, callerID
 	return own, nil
 }
 
-// lock returns a topic's question and its methodology, holding the question's
-// row until tx ends. NotFound if the topic holds no such question.
-func lock(ctx context.Context, tx pgx.Tx, topicID, questionID string) (*v1.Question, *v1.Methodology, error) {
+// lock holds a question's row until tx ends, so the writes of one question run
+// one at a time. NotFound if the topic holds no such question. The checks after
+// it need Read Committed's fresh snapshot.
+func lock(ctx context.Context, tx pgx.Tx, topicID, questionID string) error {
+	var id string
+	return tx.QueryRow(ctx, `SELECT id FROM questions WHERE id = $1 AND topic_id = $2 FOR UPDATE`, questionID, topicID).Scan(&id)
+}
+
+// standing is whether a user has a hold on a question, holds it, and has
+// submitted.
+func standing(ctx context.Context, tx pgx.Tx, questionID, userID string) (exists, held, submitted bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM holds WHERE question_id = $1 AND user_id = $2),
+		EXISTS (SELECT 1 FROM holds WHERE question_id = $1 AND user_id = $2 AND held),
+		EXISTS (SELECT 1 FROM grades WHERE question_id = $1 AND user_id = $2 AND submitted)`,
+		questionID, userID).Scan(&exists, &held, &submitted)
+	return exists, held, submitted, err
+}
+
+// writable locks the question for a user who may write to it and returns it
+// with its methodology: NotHolder if they do not hold it, Submitted once they
+// have submitted.
+func writable(ctx context.Context, tx pgx.Tx, topicID, questionID, userID string) (*v1.Question, *v1.Methodology, error) {
+	if err := lock(ctx, tx, topicID, questionID); err != nil {
+		return nil, nil, err
+	}
+	_, held, submitted, err := standing(ctx, tx, questionID, userID)
+	switch {
+	case err != nil:
+		return nil, nil, err
+	case !held:
+		return nil, nil, store.NotHolder
+	case submitted:
+		return nil, nil, store.Submitted
+	}
 	var qDoc, mDoc []byte
 	if err := tx.QueryRow(ctx, `SELECT q.record, m.record FROM questions q JOIN methodologies m ON m.id = q.methodology_id
-		WHERE q.id = $1 AND q.topic_id = $2 FOR UPDATE OF q`, questionID, topicID).Scan(&qDoc, &mDoc); err != nil {
+		WHERE q.id = $1`, questionID).Scan(&qDoc, &mDoc); err != nil {
 		return nil, nil, err
 	}
 	q, m := &v1.Question{}, &v1.Methodology{}
@@ -316,26 +343,4 @@ func lock(ctx context.Context, tx pgx.Tx, topicID, questionID string) (*v1.Quest
 		return nil, nil, err
 	}
 	return q, m, decode(mDoc, m)
-}
-
-// writable is lock for a user who may write to the question: NotHolder if they
-// do not hold it, Submitted once they have submitted.
-func writable(ctx context.Context, tx pgx.Tx, topicID, questionID, userID string) (*v1.Question, *v1.Methodology, error) {
-	q, m, err := lock(ctx, tx, topicID, questionID)
-	if err != nil {
-		return nil, nil, err
-	}
-	var held, submitted bool
-	err = tx.QueryRow(ctx, `SELECT h.held, COALESCE(g.submitted, false) FROM holds h
-		LEFT JOIN grades g ON g.question_id = h.question_id AND g.user_id = h.user_id
-		WHERE h.question_id = $1 AND h.user_id = $2`, questionID, userID).Scan(&held, &submitted)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows), err == nil && !held:
-		return nil, nil, store.NotHolder
-	case err != nil:
-		return nil, nil, err
-	case submitted:
-		return nil, nil, store.Submitted
-	}
-	return q, m, nil
 }

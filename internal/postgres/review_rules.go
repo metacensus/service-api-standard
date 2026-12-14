@@ -7,13 +7,7 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// validateMethodology refuses a methodology store.Reviews documents as
-// InvalidContent: an id of the wrong kind, no grade criterion, no
-// a scale, group or criterion id of the wrong kind or held
-// twice, a scale with no option or several not applicable, a group with no
-// criterion, a Paper group after a Question group, a group scope or criterion
-// reason Unspecified, and a criterion or strength_scale_id naming a scale the
-// methodology does not hold.
+// validateMethodology applies CreateMethodology's InvalidContent rules.
 func validateMethodology(m *v1.Methodology) error {
 	if _, err := store.ParseID(store.MethodologyID, m.GetId()); err != nil {
 		return err
@@ -50,10 +44,7 @@ func validateMethodology(m *v1.Methodology) error {
 	return nil
 }
 
-// partsAreWellFormed reports whether m's scales, groups and criteria, the
-// grade criterion included, carry ids of their kind, each once, and whether
-// every scale holds an option, at most one not applicable, and every group a
-// criterion.
+// partsAreWellFormed reports whether m's scales, groups and criteria are whole and carry unique ids of their kind.
 func partsAreWellFormed(m *v1.Methodology) bool {
 	seen := map[string]bool{}
 	fresh := func(kind store.IDKind, id string) bool {
@@ -109,11 +100,7 @@ func onScale(m *v1.Methodology, scaleID, value string) bool {
 	return false
 }
 
-// validateAnswer refuses an answer to a question q under m that names a paper
-// q does not rest on, a criterion m does not hold, a paper on a Question
-// criterion or none on a Paper one, or a value off the criterion's scale, as
-// InvalidContent; a reason where the criterion's is Omitted, as ReasonOmitted;
-// and an ill-formed anchor, as InvalidContent.
+// validateAnswer applies SetAnswer's content rules.
 func validateAnswer(m *v1.Methodology, q *v1.Question, a *v1.Answer) error {
 	c, scope := criterionOf(m, a.GetCriterionId())
 	switch {
@@ -134,9 +121,6 @@ func validateAnswer(m *v1.Methodology, q *v1.Question, a *v1.Answer) error {
 	return nil
 }
 
-// anchorIsWellFormed reports whether a locates its passage one way, names a
-// file exactly when it has quads, each of eight centipoints, and carries only
-// well-formed Produced acts of userID.
 func anchorIsWellFormed(a *v1.Anchor, userID string) bool {
 	if a.GetPage() == 0 && len(a.GetQuads()) == 0 && a.GetExact() == "" ||
 		a.GetPage() != 0 && len(a.GetQuads()) != 0 ||
@@ -165,9 +149,6 @@ func producerIsWellFormed(p *v1.Producer, userID string) bool {
 		(m == nil || m.GetProvider() != "" && m.GetName() != "" && p.GetTool() == "")
 }
 
-// validateGrade refuses a grade off the grade criterion's scale as
-// InvalidContent, and a reason where the grade criterion's is Omitted as
-// ReasonOmitted.
 func validateGrade(m *v1.Methodology, g *v1.Grade) error {
 	if g.GetGrade() != "" && !onScale(m, m.GetGrade().GetScaleId(), g.GetGrade()) {
 		return store.InvalidContent

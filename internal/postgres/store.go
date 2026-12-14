@@ -315,17 +315,17 @@ type queryer interface {
 }
 
 // one returns the single record sql selects, or store.NotFound.
-func one[M proto.Message](ctx context.Context, pool queryer, op string, m M, sql string, args ...any) (M, error) {
+func one[M proto.Message](ctx context.Context, db queryer, op string, m M, sql string, args ...any) (M, error) {
 	var doc []byte
-	if err := pool.QueryRow(ctx, sql, args...).Scan(&doc); err != nil {
+	if err := db.QueryRow(ctx, sql, args...).Scan(&doc); err != nil {
 		return m, fail(op, err)
 	}
 	return m, fail(op, decode(doc, m))
 }
 
 // many returns every record sql selects, never nil.
-func many[M proto.Message](ctx context.Context, pool queryer, op string, newM func() M, sql string, args ...any) ([]M, error) {
-	rows, err := pool.Query(ctx, sql, args...)
+func many[M proto.Message](ctx context.Context, db queryer, op string, newM func() M, sql string, args ...any) ([]M, error) {
+	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fail(op, err)
 	}

@@ -1,8 +1,4 @@
--- Methodologies, evidence questions and their members' holds, answers and
--- grades, all unsigned and held apart from the signed records. A methodology
--- is never updated. Rows carry seq so a read returns them in the order each
--- was first set; an update keeps it. A question's holders are derived on read,
--- never stored.
+-- Rows carry seq so a read returns them in the order each was first set; an update keeps it.
 --
 -- A question is keyed by its id and carries topic_id without a foreign key to
 -- topics: the service checks the topic above the seam, and store.Reviews holds
