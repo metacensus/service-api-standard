@@ -131,34 +131,6 @@ func (s *Store) ListVotes(ctx context.Context, topicID, propID string) ([]*v1.Vo
 		`SELECT record FROM votes WHERE topic_id = $1 AND prop_id = $2 ORDER BY user_id`, topicID, propID)
 }
 
-func (s *Store) CreatePublication(ctx context.Context, record *v1.Publication) error {
-	const op = "CreatePublication"
-	if _, err := store.ParseID(store.PublicationID, record.GetId()); err != nil {
-		return err
-	}
-	if err := validatePublication(record); err != nil {
-		return err
-	}
-	doc, err := contract.Marshal(record)
-	if err != nil {
-		return fail(op, err)
-	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO publications (id, doi, pmid, record) VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), $4)`,
-		record.GetId(), record.GetDoi(), record.GetPmid(), doc)
-	return fail(op, err)
-}
-
-func (s *Store) GetPublication(ctx context.Context, id string) (*v1.Publication, error) {
-	return one(ctx, s.pool, "GetPublication", &v1.Publication{}, `SELECT record FROM publications WHERE id = $1`, id)
-}
-
-// FindPublication orders the DOI's holder first; an empty argument matches
-// nothing, since an absent id is stored as NULL.
-func (s *Store) FindPublication(ctx context.Context, doi, pmid string) (*v1.Publication, error) {
-	return one(ctx, s.pool, "FindPublication", &v1.Publication{},
-		`SELECT record FROM publications WHERE doi = $1 OR pmid = $2 ORDER BY (doi = $1) IS TRUE DESC LIMIT 1`, doi, pmid)
-}
-
 func (s *Store) CreatePaper(ctx context.Context, callerID string, record *v1.PaperSigned) error {
 	return write(ctx, s, "CreatePaper", callerID, record, func(tx pgx.Tx, doc []byte) error {
 		if _, err := store.ParseID(store.PaperID, record.GetId()); err != nil {

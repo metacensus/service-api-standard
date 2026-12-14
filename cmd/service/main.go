@@ -45,7 +45,10 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
-	handlers := service.New(service.Config{Store: postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...))})
+	handlers := service.New(service.Config{
+		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
+		Unsigned: postgres.NewUnsigned(pool),
+	})
 	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
