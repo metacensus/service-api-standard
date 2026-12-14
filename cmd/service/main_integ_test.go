@@ -385,6 +385,14 @@ func TestWorkerAdmission(t *testing.T) {
 			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
 		}}, http.StatusOK, &closed)
 		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(closed.GetId())+"/message", workerToken, nil, http.StatusForbidden, nil)
+		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		unopened := store.NewID(store.AnalysisID)
+		if err := cfg.Analyses.CreateAnalysis(t.Context(), &v1.Analysis{Id: unopened, TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), SpecRevision: 1, Status: v1.Analysis_Running}, statsAgent); err != nil {
+			t.Fatal(err)
+		}
+		call(t, ts, topicPath+"/analysis/"+url.PathEscape(unopened), workerToken, &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: unopened}, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/run/"+url.PathEscape(store.NewID(store.RunID))+"/result", workerToken, nil, http.StatusForbidden, nil)
 		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/analysis-spec", workerToken, nil, http.StatusForbidden, nil)

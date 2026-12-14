@@ -118,10 +118,12 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 	}
 }
 
-// mayBeWorker reads token's claims unverified and reports whether it could
-// be the worker's live token for the API's audience. It is only a cheap
-// filter, so a member's expired token, or any token a caller makes up, costs
-// the cluster's API server no review; the TokenReview stays the check.
+// mayBeWorker reads token's claims unverified and reports whether it is
+// shaped as the worker's live token for the API's audience. It is a cheap
+// filter: a token that is not (a member's expired one, another service
+// account's, garbage) costs the cluster's API server no review. A crafted
+// token with the right aud, sub and exp still does; the TokenReview stays
+// the check.
 func (a *Admission) mayBeWorker(token string) bool {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
