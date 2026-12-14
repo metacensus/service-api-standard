@@ -94,11 +94,12 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
 	return service.Config{
-		Store:    postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
-		Unsigned: postgres.NewUnsigned(pool),
-		Bytes:    postgres.NewBytes(pool),
-		Resolver: service.Resolvers{provider, doiProvider},
-		Searcher: provider,
+		Store:     postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...)),
+		Unsigned:  postgres.NewUnsigned(pool),
+		Bytes:     postgres.NewBytes(pool),
+		Protocols: postgres.NewProtocols(pool),
+		Resolver:  service.Resolvers{provider, doiProvider},
+		Searcher:  provider,
 	}
 }
 
