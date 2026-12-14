@@ -1,0 +1,50 @@
+entities:
+- fields:
+  - description: label
+    name: label
+    type: string
+  - description: successes
+    name: successes
+    type: quantity
+  - description: tested
+    name: tested
+    type: quantity
+  - description: yield_fraction
+    field_mode: stated
+    name: yield_fraction
+    required: true
+    type: quantity
+  - description: material
+    name: material
+    printed_field: printed_material
+    type: string
+    vocabulary:
+      mode: extensible
+      store: vocab/material.yaml
+  - description: printed_material
+    name: printed_material
+    type: string
+  - computed:
+      from_field: material
+      via: family
+    description: family
+    name: family
+    type: string
+  - description: verified_partition
+    field_mode: computed
+    name: verified_partition
+    required: true
+    type: boolean
+  - description: net_count
+    field_mode: computed
+    name: net_count
+    required: true
+    type: integer
+  - description: sampling_note
+    name: sampling_note
+    type: string
+  key:
+  - label
+  name: batch
+schema: synthetic workshop
+version: s001

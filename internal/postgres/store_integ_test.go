@@ -143,6 +143,12 @@ func TestProtocols_Conformance(t *testing.T) {
 	})
 }
 
+func TestRuns_Conformance(t *testing.T) {
+	storetest.RunRuns(t, storetest.RunsHarness{
+		Open: func(t *testing.T) store.Runs { return postgres.NewRuns(pgtest.Shared(t)) },
+	})
+}
+
 func TestReviews_Conformance(t *testing.T) {
 	storetest.RunReviews(t, storetest.ReviewsHarness{
 		Open: func(t *testing.T) store.Reviews { return postgres.NewReviews(pgtest.Shared(t)) },

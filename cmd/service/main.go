@@ -108,6 +108,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Bytes:     postgres.NewBytes(pool),
 		Protocols: postgres.NewProtocols(pool),
 		Reviews:   postgres.NewReviews(pool),
+		Runs:      postgres.NewRuns(pool),
 		Resolver:  service.Resolvers{provider, doiProvider},
 		Searcher:  provider,
 	}
