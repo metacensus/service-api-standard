@@ -148,7 +148,7 @@ func TestStore_RemoveContentTwice(t *testing.T) {
 	}
 	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: recorded, Content: &v1.Topic{Name: "Elections"}}
 	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
-	prop := &v1.PropSigned{Id: store.NewID(store.PropID), Recorded: recorded,
+	prop := &v1.PropSigned{Id: store.NewID(store.PropID), Recorded: recorded, AuthorId: user.GetId(),
 		Content: &v1.Prop{TopicId: topic.GetId(), Type: v1.Prop_Statement, Description: "ranked choice"}}
 	prop.Interpretation, prop.UserSignature = me.Sign(prop.GetContent())
 	vote := &v1.VoteSigned{Recorded: recorded,
