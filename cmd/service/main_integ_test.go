@@ -167,6 +167,22 @@ func TestServiceConfig(t *testing.T) {
 		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &v1.TopicSigned{})
 	})
 
+	t.Run("success - a protocol created on a topic reads back", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		path := "/topic/" + url.PathEscape(held.GetId()) + "/protocol"
+		var created, got v1.Protocol
+		call(t, ts, path, token, &v1.ProtocolCreateRequest{TopicId: held.GetId(), Sections: []*v1.ProtocolSection{{
+			Title:    "Study",
+			Elements: []*v1.ProtocolElement{{Type: v1.ProtocolElement_Text, Name: "first_author", Label: "First author"}},
+		}}}, http.StatusOK, &created)
+		call(t, ts, path, token, nil, http.StatusOK, &got)
+		if !proto.Equal(&got, &created) {
+			t.Errorf("read back %v, want the created %v", &got, &created)
+		}
+	})
+
 	t.Run("error - a forged signature is refused", func(t *testing.T) {
 		forger := signtest.New(t, rpID, origin)
 		interp, sig := forger.Sign(topic)
