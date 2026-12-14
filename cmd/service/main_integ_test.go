@@ -183,6 +183,11 @@ func TestServiceConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("success - a review route is served behind a session", func(t *testing.T) {
+		call(t, ts, "/methodology", "", nil, http.StatusUnauthorized, nil)
+		call(t, ts, "/methodology", token, nil, http.StatusOK, &v1.MethodologyList{})
+	})
+
 	t.Run("error - a forged signature is refused", func(t *testing.T) {
 		forger := signtest.New(t, rpID, origin)
 		interp, sig := forger.Sign(topic)
