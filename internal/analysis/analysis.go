@@ -76,8 +76,7 @@ func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessag
 	if err := checkMessage(req.GetText(), req.GetAbout()); err != nil {
 		return nil, err
 	}
-	spec, aerr := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout())
-	if aerr != nil {
+	if _, aerr := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout()); aerr != nil {
 		return nil, aerr
 	}
 	record := &v1.AnalysisMessage{
@@ -89,10 +88,13 @@ func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessag
 		Text:           req.GetText(),
 		About:          req.GetAbout(),
 	}
-	if err := r.cfg.Analyses.SendAnalysisMessage(ctx, record); err != nil {
+	// The session's sandbox, as the store's write read it: a revision landing
+	// after heldAbout's read cannot wake the agent in another.
+	sandbox, err := r.cfg.Analyses.SendAnalysisMessage(ctx, record)
+	if err != nil {
 		return nil, mapErr(err)
 	}
-	r.wake(ctx, spec.GetSandbox(), record)
+	r.wake(ctx, sandbox, record)
 	return record, nil
 }
 

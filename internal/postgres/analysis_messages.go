@@ -14,14 +14,16 @@ import (
 
 var _ conversation.Store = (*Analyses)(nil)
 
-func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {
+func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) (v1.AnalysisSandbox_Kind, error) {
 	const op = "SendAnalysisMessage"
-	return fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
+	var sandbox v1.AnalysisSandbox_Kind
+	err := fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
 		latest, err := lockSpec(ctx, tx, record.GetTopicId(), record.GetAnalysisSpecId())
 		if err != nil {
 			return err
 		}
-		_, opened, err := sessionOf(ctx, tx, record.GetAnalysisSpecId())
+		var opened bool
+		sandbox, opened, err = sessionOf(ctx, tx, record.GetAnalysisSpecId())
 		switch {
 		case err != nil:
 			return err
@@ -37,15 +39,20 @@ func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisM
 		if err := decode(doc, spec); err != nil {
 			return err
 		}
-		if spec.GetSandbox() == v1.AnalysisSandbox_Unspecified {
+		sandbox = spec.GetSandbox()
+		if sandbox == v1.AnalysisSandbox_Unspecified {
 			return conversation.SandboxRequired
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO analysis_sessions (spec_id, sandbox) VALUES ($1, $2)`,
-			record.GetAnalysisSpecId(), int32(spec.GetSandbox())); err != nil {
+			record.GetAnalysisSpecId(), int32(sandbox)); err != nil {
 			return err
 		}
 		return appendMessage(ctx, tx, record)
 	}))
+	if err != nil {
+		return v1.AnalysisSandbox_Unspecified, err
+	}
+	return sandbox, nil
 }
 
 func (a *Analyses) ReplyAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {

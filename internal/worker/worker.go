@@ -11,9 +11,13 @@ package worker
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -22,8 +26,9 @@ import (
 )
 
 // Allowed are the RPCs a worker bound to a spec's session reaches.
-// UpdateAnalysis is among them so go/service answers it not_runner, as the
-// contract does to any caller but an analysis's own worker.
+// UpdateAnalysis is among them, for the analyses of a spec whose session has
+// opened, so go/service answers it not_runner, as the contract does to any
+// caller but an analysis's own worker.
 var Allowed = map[string]bool{
 	"GetAnalysis":          true,
 	"GetAnalysisSpec":      true,
@@ -56,10 +61,14 @@ type Admission struct {
 	// Identity is the reviewed user the service binds to every spec's
 	// session: "system:serviceaccount:<namespace>:<name>".
 	Identity string
+	// Audience is the API's, the one Reviewer reviews a token for.
+	Audience string
 	Reviewer Reviewer
 	// Users are the members' sessions, which a token resolves against first.
 	Users auth.Sessions
 	Scope Scope
+	// Now reads the clock a token's exp is held to; defaults to time.Now.
+	Now func() time.Time
 }
 
 type ctxKey struct{}
@@ -82,10 +91,8 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			// A projected token is a JWT; a member's never is, so no member's
-			// expired token costs a review.
-			if strings.Count(token, ".") != 2 {
-				next.ServeHTTP(w, r)
+			if !a.mayBeWorker(token) {
+				next.ServeHTTP(w, r) // the session middleware answers 401
 				return
 			}
 			user, err := a.Reviewer.Review(r.Context(), token)
@@ -111,6 +118,46 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 	}
 }
 
+// mayBeWorker reads token's claims unverified and reports whether it could
+// be the worker's live token for the API's audience. It is only a cheap
+// filter, so a member's expired token, or any token a caller makes up, costs
+// the cluster's API server no review; the TokenReview stays the check.
+func (a *Admission) mayBeWorker(token string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Aud audiences `json:"aud"`
+		Sub string    `json:"sub"`
+		Exp int64     `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return false
+	}
+	now := time.Now
+	if a.Now != nil {
+		now = a.Now
+	}
+	return slices.Contains(claims.Aud, a.Audience) && claims.Sub == a.Identity && claims.Exp > now().Unix()
+}
+
+// audiences is a JWT's aud, which is a string or an array of them.
+type audiences []string
+
+func (au *audiences) UnmarshalJSON(b []byte) error {
+	var one string
+	if json.Unmarshal(b, &one) == nil {
+		*au = audiences{one}
+		return nil
+	}
+	return json.Unmarshal(b, (*[]string)(au))
+}
+
 // reaches reports whether the session's worker reaches rpc's record.
 func (a *Admission) reaches(r *http.Request, rpc string) (bool, error) {
 	if !Allowed[rpc] {
@@ -118,9 +165,7 @@ func (a *Admission) reaches(r *http.Request, rpc string) (bool, error) {
 	}
 	topic := r.PathValue("topicId")
 	switch rpc {
-	case "UpdateAnalysis":
-		return true, nil
-	case "GetAnalysis":
+	case "GetAnalysis", "UpdateAnalysis":
 		return a.Scope.SessionReaches(r.Context(), topic, "", r.PathValue("analysisId"), "")
 	case "ListResults", "GetResult":
 		return a.Scope.SessionReaches(r.Context(), topic, "", "", r.PathValue("runId"))

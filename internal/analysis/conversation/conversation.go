@@ -26,12 +26,12 @@ type Store interface {
 	store.Analyses
 
 	// SendAnalysisMessage stores a member's message as the spec's next,
-	// setting its seq. The first opens the spec's session in its latest
-	// revision's sandbox.
+	// setting its seq, and returns the sandbox of the spec's session. The
+	// first opens the session in its latest revision's sandbox.
 	//
 	// NotFound if the topic holds no such spec. SandboxRequired if it opens
 	// the session and that sandbox is Unspecified.
-	SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error
+	SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) (v1.AnalysisSandbox_Kind, error)
 
 	// ReplyAnalysisMessage stores the agent's reply as the spec's next
 	// message, setting its seq.

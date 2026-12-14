@@ -88,7 +88,7 @@ func run(logger *slog.Logger) int {
 		defer sessions.Close()
 		agent = sessions
 	}
-	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, reviewer, agent, logger), logger).Run(ctx); err != nil {
+	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, agent, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -127,19 +127,24 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		HTTPClient: &http.Client{Timeout: providerTimeout},
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
+	now, refreshTTL := time.Now, auth.DefaultRefreshTTL
 	return service.Config{
 		// Built here rather than defaulted by service.New, so the analysis
-		// routes mounted beside go/service's resolve the same sessions.
-		Sessions:  auth.NewMemorySessions(),
-		Store:     postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
-		Unsigned:  postgres.NewUnsigned(pool),
-		Bytes:     postgres.NewBytes(pool),
-		Protocols: postgres.NewProtocols(pool),
-		Reviews:   postgres.NewReviews(pool),
-		Runs:      postgres.NewRuns(pool),
-		Analyses:  postgres.NewAnalyses(pool),
-		Resolver:  service.Resolvers{provider, doiProvider},
-		Searcher:  provider,
+		// routes mounted beside go/service's resolve the same sessions; from
+		// the clock and lifetime go/service is given, so the two cannot
+		// diverge.
+		Sessions:   auth.NewMemorySessionsWith(auth.MemoryConfig{Now: now, RefreshTTL: refreshTTL}),
+		Now:        now,
+		RefreshTTL: refreshTTL,
+		Store:      postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
+		Unsigned:   postgres.NewUnsigned(pool),
+		Bytes:      postgres.NewBytes(pool),
+		Protocols:  postgres.NewProtocols(pool),
+		Reviews:    postgres.NewReviews(pool),
+		Runs:       postgres.NewRuns(pool),
+		Analyses:   postgres.NewAnalyses(pool),
+		Resolver:   service.Resolvers{provider, doiProvider},
+		Searcher:   provider,
 		RateLimits: service.RateLimits{
 			Disabled:         cfg.RateLimitDisabled,
 			TrustedProxyHops: cfg.TrustedProxyHops,
@@ -150,12 +155,13 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 // api is svc's handlers, with the analysis routes go/service leaves to this
 // service served by internal/analysis. Agent, when set, is woken by each
 // member's message. A worker, when identity is set, is bound to every spec's
-// session, verified by reviewer: it reaches the routes worker.Allowed names,
-// for the specs whose session has opened, as a member reaches them.
-func api(svc service.Config, identity string, reviewer worker.Reviewer, agent analysis.Agent, logger *slog.Logger) analysis.Mount {
+// session, verified by reviewer for audience: it reaches the routes
+// worker.Allowed names, for the specs whose session has opened, as a member
+// reaches them.
+func api(svc service.Config, identity, audience string, reviewer worker.Reviewer, agent analysis.Agent, logger *slog.Logger) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
 	if identity != "" {
-		admit = (&worker.Admission{Identity: identity, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
+		admit = (&worker.Admission{Identity: identity, Audience: audience, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
 		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
 		svc.Store = worker.Members{Store: svc.Store}
 	}
