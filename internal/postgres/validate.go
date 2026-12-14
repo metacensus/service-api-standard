@@ -1,14 +1,17 @@
 package postgres
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 )
 
-// validateProp refuses a prop that names no topic; one that names a missing
-// topic is the foreign key's to refuse.
-func validateProp(p *v1.PropSigned) error {
-	if p.GetContent().GetTopicId() == "" {
+// validateProp refuses a prop that names no topic, or whose author is not the
+// caller; one that names a missing topic is the foreign key's to refuse.
+func validateProp(callerID string, p *v1.PropSigned) error {
+	if p.GetContent().GetTopicId() == "" || p.GetAuthorId() != callerID {
 		return store.InvalidContent
 	}
 	return nil
@@ -36,6 +39,34 @@ func validatePublication(p *v1.Publication) error {
 func validatePaper(p *v1.PaperSigned) error {
 	c := p.GetContent()
 	if c.GetTopicId() == "" || c.GetPublicationId() == "" {
+		return store.InvalidContent
+	}
+	return nil
+}
+
+// validateTarget holds a prop's target to its type: a UserAdmit names an
+// enrolled user who is not yet a member of the topic, a UserExpulse names a
+// member, and no other type names anyone.
+func validateTarget(ctx context.Context, tx pgx.Tx, p *v1.PropSigned) error {
+	c := p.GetContent()
+	typ, target := c.GetType(), c.GetTarget().GetUserId()
+	if typ != v1.Prop_UserAdmit && typ != v1.Prop_UserExpulse {
+		if c.GetTarget() != nil {
+			return store.InvalidContent
+		}
+		return nil
+	}
+	if target == "" {
+		return store.InvalidContent
+	}
+	var enrolled, member bool
+	if err := tx.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM users WHERE id = $2),
+		EXISTS (SELECT 1 FROM topics t JOIN user_keys k ON k.key_id = t.record #>> '{userSignature,keyId}'
+			WHERE t.id = $1 AND k.user_id = $2)`, c.GetTopicId(), target).Scan(&enrolled, &member); err != nil {
+		return err
+	}
+	if typ == v1.Prop_UserAdmit && (!enrolled || member) || typ == v1.Prop_UserExpulse && !member {
 		return store.InvalidContent
 	}
 	return nil

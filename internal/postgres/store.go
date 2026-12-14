@@ -96,12 +96,60 @@ func (s *Store) ListTopics(ctx context.Context) ([]*v1.TopicSigned, error) {
 	return many(ctx, s.pool, "ListTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} }, `SELECT record FROM topics ORDER BY id`)
 }
 
+func (s *Store) ListMemberTopics(ctx context.Context, userID string) ([]*v1.TopicSigned, error) {
+	return many(ctx, s.pool, "ListMemberTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} },
+		`SELECT t.record FROM topics t JOIN user_keys k ON k.key_id = t.record #>> '{userSignature,keyId}'
+		WHERE k.user_id = $1 ORDER BY t.id`, userID)
+}
+
+// author derives a topic's only member: the owner of its signing key, joined
+// when the topic was recorded. NotFound if the topic does not exist; a topic
+// whose key resolves to no owner is an error.
+func (s *Store) author(ctx context.Context, op, topicID string) (*v1.Member, error) {
+	var owner *string
+	var doc []byte
+	if err := s.pool.QueryRow(ctx, `SELECT k.user_id, t.record FROM topics t
+		LEFT JOIN user_keys k ON k.key_id = t.record #>> '{userSignature,keyId}' WHERE t.id = $1`, topicID).Scan(&owner, &doc); err != nil {
+		return nil, fail(op, err)
+	}
+	if owner == nil {
+		return nil, fail(op, fmt.Errorf("topic %s: signing key has no owner", topicID))
+	}
+	topic := &v1.TopicSigned{}
+	if err := contract.Unmarshal(doc, topic); err != nil {
+		return nil, fail(op, err)
+	}
+	return &v1.Member{Id: *owner, Joined: topic.GetRecorded()}, nil
+}
+
+func (s *Store) ListMembers(ctx context.Context, topicID string) ([]*v1.Member, error) {
+	m, err := s.author(ctx, "ListMembers", topicID)
+	if err != nil {
+		return nil, err
+	}
+	return []*v1.Member{m}, nil
+}
+
+func (s *Store) GetMember(ctx context.Context, topicID, userID string) (*v1.Member, error) {
+	m, err := s.author(ctx, "GetMember", topicID)
+	if err != nil {
+		return nil, err
+	}
+	if m.GetId() != userID {
+		return nil, store.NotFound
+	}
+	return m, nil
+}
+
 func (s *Store) CreateProp(ctx context.Context, callerID string, record *v1.PropSigned) error {
 	return write(ctx, s, "CreateProp", callerID, record, func(tx pgx.Tx, doc []byte) error {
 		if _, err := store.ParseID(store.PropID, record.GetId()); err != nil {
 			return err
 		}
-		if err := validateProp(record); err != nil {
+		if err := validateProp(callerID, record); err != nil {
+			return err
+		}
+		if err := validateTarget(ctx, tx, record); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO props (topic_id, id, record) VALUES ($1, $2, $3)`,
@@ -134,6 +182,19 @@ func (s *Store) SetVote(ctx context.Context, callerID string, record *v1.VoteSig
 func (s *Store) ListVotes(ctx context.Context, topicID, propID string) ([]*v1.VoteSigned, error) {
 	return many(ctx, s.pool, "ListVotes", func() *v1.VoteSigned { return &v1.VoteSigned{} },
 		`SELECT record FROM votes WHERE topic_id = $1 AND prop_id = $2 ORDER BY user_id`, topicID, propID)
+}
+
+func (s *Store) ListTopicVotes(ctx context.Context, topicID, userID string) ([]*v1.VoteSigned, error) {
+	const op = "ListTopicVotes"
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM topics WHERE id = $1)`, topicID).Scan(&exists); err != nil {
+		return nil, fail(op, err)
+	}
+	if !exists {
+		return nil, store.NotFound
+	}
+	return many(ctx, s.pool, op, func() *v1.VoteSigned { return &v1.VoteSigned{} },
+		`SELECT record FROM votes WHERE topic_id = $1 AND ($2 = '' OR user_id = $2) ORDER BY prop_id, user_id`, topicID, userID)
 }
 
 func (s *Store) CreatePaper(ctx context.Context, callerID string, record *v1.PaperSigned) error {

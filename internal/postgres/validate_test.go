@@ -9,7 +9,7 @@ import (
 
 func TestValidateProp_Prop(t *testing.T) {
 	prop := func(topicID string) *v1.PropSigned {
-		return &v1.PropSigned{Content: &v1.Prop{TopicId: topicID}}
+		return &v1.PropSigned{AuthorId: "me", Content: &v1.Prop{TopicId: topicID}}
 	}
 	tests := []struct {
 		name string
@@ -18,11 +18,13 @@ func TestValidateProp_Prop(t *testing.T) {
 	}{
 		{"success - names a topic", prop("t"), nil},
 		{"error - empty topic id", prop(""), store.InvalidContent},
+		{"error - someone else's authorship", &v1.PropSigned{AuthorId: "other", Content: &v1.Prop{TopicId: "t"}}, store.InvalidContent},
+		{"error - no author", &v1.PropSigned{Content: &v1.Prop{TopicId: "t"}}, store.InvalidContent},
 		{"error - no content", &v1.PropSigned{}, store.InvalidContent},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := validateProp(tt.prop); got != tt.want {
+			if got := validateProp("me", tt.prop); got != tt.want {
 				t.Errorf("validateProp = %v, want %v", got, tt.want)
 			}
 		})
