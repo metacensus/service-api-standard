@@ -126,7 +126,7 @@ func TestServiceConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("success - a PDF uploaded to a version reads back", func(t *testing.T) {
+	t.Run("success - a PDF uploaded to a version reads back, with its name and uploader kept on a repeat", func(t *testing.T) {
 		var pub v1.Publication
 		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
 		var version v1.PublicationVersion
@@ -137,11 +137,11 @@ func TestServiceConfig(t *testing.T) {
 		sum := sha256.Sum256(pdf)
 		content := &v1.PublicationFile{PublicationVersionId: version.GetId(), Sha256: hex.EncodeToString(sum[:]), Name: wrapperspb.String("Smith 2021 accepted.pdf")}
 		var file v1.PublicationFileSigned
-		upload := func(who *signtest.Participant, token string, content *v1.PublicationFile, out *v1.PublicationFileSigned) {
+		upload := func(who *signtest.Participant, tok string, c *v1.PublicationFile, out *v1.PublicationFileSigned) {
 			t.Helper()
-			interp, sig := who.Sign(content)
-			call(t, ts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
-				PublicationVersionId: version.GetId(), Content: content, Interpretation: interp, UserSignature: sig, Bytes: pdf,
+			interp, sig := who.Sign(c)
+			call(t, ts, "/publication-version/"+version.GetId()+"/file", tok, &v1.PublicationFileCreateRequest{
+				PublicationVersionId: version.GetId(), Content: c, Interpretation: interp, UserSignature: sig, Bytes: pdf,
 			}, http.StatusOK, out)
 		}
 		upload(me, token, content, &file)
