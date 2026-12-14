@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"time"
 
@@ -44,9 +45,48 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	s.api.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix})
+	// Each route mounts once: the run writes that carry a paper's records over
+	// a runtime admitting RunBodyBytes, every other over the defaults. PathValue
+	// is named because the filter hides the StdMux.
+	std := apiserver.StdMux{ServeMux: mux}
+	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
+	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue})
 
 	return s.requestLogger(s.recoverPanic(mux))
+}
+
+// RunBodyBytes caps the body of a run write that carries a paper's records: a
+// Result, Vocabulary or ReviewSet of a real extraction run runs to megabytes.
+const RunBodyBytes = 8 << 20
+
+// WideBodies are the RPCs RunBodyBytes admits.
+var WideBodies = []string{"CreateResult", "CreateVocabulary", "CreateReviewSet"}
+
+// widePatterns are WideBodies' routes, by "METHOD pattern"; a name the
+// manifest does not hold is a panic, so a renamed RPC fails the build's tests.
+var widePatterns = func() map[string]bool {
+	wide := map[string]bool{}
+	for _, r := range routes.Routes {
+		if r.Body != "" && slices.Contains(WideBodies, r.RPC) {
+			wide[r.Method+" "+r.Prefix+r.Path] = true
+		}
+	}
+	if len(wide) != len(WideBodies) {
+		panic(fmt.Sprintf("server: the route manifest lacks one of %v", WideBodies))
+	}
+	return wide
+}()
+
+// only forwards the routes that are, or are not, widePatterns.
+type only struct {
+	inner apiserver.Mux
+	wide  bool
+}
+
+func (m only) Method(method, pattern string, handler http.Handler) {
+	if widePatterns[method+" "+pattern] == m.wide {
+		m.inner.Method(method, pattern, handler)
+	}
 }
 
 // statusRecorder remembers the status and size a handler wrote, for the log.
