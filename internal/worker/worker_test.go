@@ -55,11 +55,22 @@ var (
 	noExp       = jwt(claims(map[string]any{"exp": nil}), "worker")
 )
 
-// scope reaches spec "opened", analysis "of-opened" and run "read".
+// scope holds, in "topic-1", a session that reaches spec "opened", analysis
+// "of-opened" and run "read"; and two Analyses whose runner is identity, of
+// spec "bound" at revision 2, which reads run "bound-run": "running", and
+// "finished", which has left Running.
 type scope struct{}
 
-func (scope) SessionReaches(_ context.Context, topicID, specID, analysisID, runID string) (bool, error) {
-	return topicID == "topic-1" && (specID == "opened" || analysisID == "of-opened" || runID == "read"), nil
+func (scope) Reaches(_ context.Context, r Reach) (bool, error) {
+	if r.TopicID != "topic-1" {
+		return false, nil
+	}
+	session := r.SpecID == "opened" || r.AnalysisID == "of-opened" || r.RunID == "read"
+	bound := func(id string, running bool) bool {
+		return r.Identity == identity && (running || r.Finished && r.AnalysisID == id) &&
+			(r.AnalysisID == id || r.SpecID == "bound" && r.Revision == 2 || r.RunID == "bound-run")
+	}
+	return session || bound("running", true) || bound("finished", false), nil
 }
 
 // reviewer authenticates a token signed "worker" as identity and one signed
@@ -158,6 +169,49 @@ func TestAdmission_Middleware(t *testing.T) {
 			}
 			if rv.reviews != tc.reviews {
 				t.Errorf("reviews = %d, want %d", rv.reviews, tc.reviews)
+			}
+		})
+	}
+}
+
+func TestAdmission_AnalysisBinding(t *testing.T) {
+	analysis := func(id string) map[string]string { return map[string]string{"topicId": "topic-1", "analysisId": id} }
+	bound := map[string]string{"topicId": "topic-1", "analysisSpecId": "bound"}
+	run := map[string]string{"topicId": "topic-1", "runId": "bound-run"}
+	cases := []struct {
+		name   string
+		rpc    string
+		path   map[string]string
+		query  string
+		status int
+	}{
+		{"success - its own Analysis", "GetAnalysis", analysis("running"), "", http.StatusOK},
+		{"success - its spec at its revision", "GetAnalysisSpec", bound, "?revision=2", http.StatusOK},
+		{"success - its revision's run", "ListResults", run, "", http.StatusOK},
+		{"success - a result of its revision's run", "GetResult", run, "", http.StatusOK},
+		{"success - its post", "UpdateAnalysis", analysis("running"), "", http.StatusOK},
+		{"success - its post once finished, for go/service to refuse", "UpdateAnalysis", analysis("finished"), "", http.StatusOK},
+		{"error - its spec at another revision", "GetAnalysisSpec", bound, "?revision=1", http.StatusForbidden},
+		{"error - its spec at its latest", "GetAnalysisSpec", bound, "", http.StatusForbidden},
+		{"error - its spec's conversation", "ListAnalysisMessages", bound, "", http.StatusForbidden},
+		{"error - another run", "ListResults", map[string]string{"topicId": "topic-1", "runId": "other"}, "", http.StatusForbidden},
+		{"error - its Analysis once finished", "GetAnalysis", analysis("finished"), "", http.StatusForbidden},
+		{"error - its run's write", "CreateResult", run, "", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			users := auth.NewMemorySessions()
+			a := &Admission{Identity: identity, Audience: audience, Reviewer: &reviewer{}, Users: users, Scope: scope{}, Now: func() time.Time { return now }}
+			h := a.Middleware(tc.rpc)(auth.Middleware(Sessions{users})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+			req := httptest.NewRequest(http.MethodGet, "/"+tc.query, nil)
+			for k, v := range tc.path {
+				req.SetPathValue(k, v)
+			}
+			req.Header.Set("Authorization", "Bearer "+workerToken)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Errorf("= %d %s, want %d", rec.Code, rec.Body, tc.status)
 			}
 		})
 	}

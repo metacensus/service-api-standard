@@ -207,6 +207,7 @@ func TestMapErr(t *testing.T) {
 		{conversation.SandboxChanged, http.StatusConflict, "sandbox_changed"},
 		{store.StaleRevision, http.StatusConflict, "stale_revision"},
 		{store.NotRunner, http.StatusForbidden, "not_runner"},
+		{store.Unconfirmed, http.StatusConflict, "unconfirmed"},
 		{store.NotFound, http.StatusNotFound, "not_found"},
 		{errors.New("boom"), http.StatusInternalServerError, "internal"},
 	}
@@ -259,6 +260,129 @@ func TestSendAnalysisMessage_WakesTheAgent(t *testing.T) {
 			}
 			if logged := strings.Contains(logs.String(), "analysis_agent_unwoken"); logged != tc.wantLog {
 				t.Errorf("logged = %v, want %v: %s", logged, tc.wantLog, logs.String())
+			}
+		})
+	}
+}
+
+// analyses holds specID at revision 1, confirmed, in StatsPython; 2,
+// confirmed, naming no sandbox; 3, unconfirmed; and 4, confirmed, in StatsR.
+// It records each Analysis created and each update, with its caller.
+type analyses struct {
+	conversation.Store
+	created, updated []*v1.Analysis
+	runner, updater  string
+}
+
+func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision uint32) (*v1.AnalysisSpec, error) {
+	confirmed := &v1.AnalysisConfirmation{Revision: revision}
+	specs := map[uint32]*v1.AnalysisSpec{
+		1: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed},
+		2: {Confirmation: confirmed},
+		3: {Sandbox: v1.AnalysisSandbox_StatsPython},
+		4: {Sandbox: v1.AnalysisSandbox_StatsR, Confirmation: confirmed},
+	}
+	held, ok := specs[revision]
+	if topic != topicID || spec != specID || !ok {
+		return nil, store.NotFound
+	}
+	return held, nil
+}
+
+func (a *analyses) CreateAnalysis(_ context.Context, record *v1.Analysis, runner string) error {
+	a.created, a.runner = append(a.created, record), runner
+	return nil
+}
+
+func (a *analyses) UpdateAnalysis(_ context.Context, caller string, record *v1.Analysis) error {
+	a.updated, a.updater = append(a.updated, record), caller
+	return nil
+}
+
+// runner runs StatsPython alone, records each start, and fails with err.
+type runner struct {
+	started []*v1.Analysis
+	err     error
+}
+
+func (*runner) Runs(sandbox v1.AnalysisSandbox_Kind) bool {
+	return sandbox == v1.AnalysisSandbox_StatsPython
+}
+
+func (r *runner) Start(_ context.Context, record *v1.Analysis) error {
+	r.started = append(r.started, record)
+	return r.err
+}
+
+func TestCreateAnalysis(t *testing.T) {
+	create := func(revision uint32, sandbox v1.AnalysisSandbox_Kind) *v1.AnalysisCreateRequest {
+		return &v1.AnalysisCreateRequest{TopicId: topicID, AnalysisSpecId: specID, SpecRevision: revision, Sandbox: sandbox}
+	}
+	py := v1.AnalysisSandbox_StatsPython
+	cases := []struct {
+		name     string
+		caller   string
+		worker   string
+		noRunner bool
+		startErr error
+		req      *v1.AnalysisCreateRequest
+		want     string
+		stored   bool
+	}{
+		{"success - the revision's sandbox", member, worker, false, nil, create(1, v1.AnalysisSandbox_Unspecified), "", true},
+		{"success - the request's sandbox, the revision naming none", member, worker, false, nil, create(2, py), "", true},
+		{"success - the request naming the revision's sandbox", member, worker, false, nil, create(1, py), "", true},
+		{"error - not a member", worker, worker, false, nil, create(1, py), "not_member", false},
+		{"error - an unknown topic", member, worker, false, nil, &v1.AnalysisCreateRequest{TopicId: "topic-2", AnalysisSpecId: specID, SpecRevision: 1}, "not_found", false},
+		{"error - revision 0", member, worker, false, nil, create(0, py), "analysis_invalid", false},
+		{"error - a sandbox the contract does not name", member, worker, false, nil, create(1, 9), "analysis_invalid", false},
+		{"error - an unknown revision", member, worker, false, nil, create(9, py), "not_found", false},
+		{"error - an unconfirmed revision", member, worker, false, nil, create(3, py), "unconfirmed", false},
+		{"error - no sandbox named", member, worker, false, nil, create(2, v1.AnalysisSandbox_Unspecified), "sandbox_required", false},
+		{"error - a sandbox other than the revision's", member, worker, false, nil, create(1, v1.AnalysisSandbox_StatsR), "invalid_content", false},
+		{"error - a sandbox no worker runs", member, worker, false, nil, create(4, v1.AnalysisSandbox_Unspecified), "unavailable", false},
+		{"error - no runner configured", member, worker, true, nil, create(1, py), "unavailable", false},
+		{"error - no worker bound", member, "", false, nil, create(1, py), "unavailable", false},
+		{"error - a worker that does not start", member, worker, false, errors.New("temporal down"), create(1, py), "unavailable", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			fa, rn := &analyses{}, &runner{err: tc.startErr}
+			cfg := Config{Store: fakeStore{}, Analyses: fa, Worker: tc.worker, Runner: rn, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+			if tc.noRunner {
+				cfg.Runner = nil
+			}
+			got, err := New(cfg).CreateAnalysis(as(t, tc.caller), tc.req)
+			if code(err) != tc.want {
+				t.Fatalf("code = %q, want %q", code(err), tc.want)
+			}
+			if stored := len(fa.created) == 1; stored != tc.stored {
+				t.Fatalf("stored = %v, want %v", stored, tc.stored)
+			}
+			if !tc.stored {
+				return
+			}
+			record := fa.created[0]
+			if _, perr := store.ParseID(store.AnalysisID, record.GetId()); perr != nil || record.GetStatus() != v1.Analysis_Running || fa.runner != worker ||
+				record.GetUserId() != member || record.GetSandbox() != py || record.GetSpecRevision() != tc.req.GetSpecRevision() || record.GetRecorded() == nil {
+				t.Errorf("stored %v bound to %q, want a Running analysis in %s by %s, bound to %s", record, fa.runner, py, member, worker)
+			}
+			if len(rn.started) != 1 || rn.started[0] != record {
+				t.Errorf("started %v, want the stored analysis", rn.started)
+			}
+			if tc.want == "" {
+				if got != record || len(fa.updated) != 0 {
+					t.Errorf("answered %v and updated %v, want the stored analysis, untouched", got, fa.updated)
+				}
+				return
+			}
+			if len(fa.updated) != 1 || fa.updater != worker || fa.updated[0].GetId() != record.GetId() ||
+				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the stats worker could not be started" {
+				t.Errorf("updated %v as %q, want the analysis Failed, by %s", fa.updated, fa.updater, worker)
+			}
+			if !strings.Contains(logs.String(), "analysis_unstarted") {
+				t.Errorf("logged %s, want analysis_unstarted", logs.String())
 			}
 		})
 	}

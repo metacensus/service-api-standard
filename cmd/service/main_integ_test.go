@@ -82,7 +82,7 @@ func TestServiceConfig(t *testing.T) {
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg, "", "", nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, "", "", nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -331,12 +331,24 @@ var workerToken = func() string {
 	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
 }()
 
+// runner runs every sandbox, and records each Analysis it starts.
+type runner struct{ started []string }
+
+func (*runner) Runs(v1.AnalysisSandbox_Kind) bool { return true }
+
+func (r *runner) Start(_ context.Context, a *v1.Analysis) error {
+	r.started = append(r.started, a.GetId())
+	return nil
+}
+
 // The worker bound to every spec's session reads the conversation and
-// replies, and reaches nothing its binding does not name.
+// replies; bound to an Analysis, it reads what that Analysis runs on until it
+// posts; and it reaches nothing its bindings do not name.
 func TestWorkerAdmission(t *testing.T) {
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
 	cfg.BcryptCost = bcrypt.MinCost
-	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, audience, reviewer{}, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	rn := &runner{}
+	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, audience, reviewer{}, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -379,6 +391,32 @@ func TestWorkerAdmission(t *testing.T) {
 		}
 	})
 
+	t.Run("success - the worker bound to an Analysis reads what it runs on, until it posts", func(t *testing.T) {
+		var bound v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &bound)
+		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		var started v1.Analysis
+		call(t, ts, topicPath+"/analysis", token, &v1.AnalysisCreateRequest{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), SpecRevision: 1}, http.StatusOK, &started)
+		if started.GetStatus() != v1.Analysis_Running || len(rn.started) != 1 || rn.started[0] != started.GetId() {
+			t.Fatalf("created %v, started %v, want it Running and started", &started, rn.started)
+		}
+		analysisPath := topicPath + "/analysis/" + url.PathEscape(started.GetId())
+		boundPath := topicPath + "/analysis-spec/" + url.PathEscape(bound.GetId())
+		call(t, ts, analysisPath, workerToken, nil, http.StatusOK, &v1.Analysis{})
+		call(t, ts, boundPath+"?revision=1", workerToken, nil, http.StatusOK, &v1.AnalysisSpec{})
+		call(t, ts, boundPath, workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, boundPath+"/message", workerToken, nil, http.StatusForbidden, nil)
+		post := &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: started.GetId(), Status: v1.Analysis_Failed, Error: "no studies"}
+		call(t, ts, analysisPath, workerToken, post, http.StatusOK, nil)
+		call(t, ts, analysisPath, workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, boundPath+"?revision=1", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, analysisPath, workerToken, post, http.StatusConflict, nil)
+	})
+
 	t.Run("error - the worker outside its binding", func(t *testing.T) {
 		var closed v1.AnalysisSpec
 		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
@@ -389,7 +427,7 @@ func TestWorkerAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		unopened := store.NewID(store.AnalysisID)
-		if err := cfg.Analyses.CreateAnalysis(t.Context(), &v1.Analysis{Id: unopened, TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), SpecRevision: 1, Status: v1.Analysis_Running}, statsAgent); err != nil {
+		if err := cfg.Analyses.CreateAnalysis(t.Context(), &v1.Analysis{Id: unopened, TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), SpecRevision: 1, Status: v1.Analysis_Running}, "system:serviceaccount:staging:other"); err != nil {
 			t.Fatal(err)
 		}
 		call(t, ts, topicPath+"/analysis/"+url.PathEscape(unopened), workerToken, &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: unopened}, http.StatusForbidden, nil)

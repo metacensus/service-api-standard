@@ -78,17 +78,20 @@ func run(logger *slog.Logger) int {
 			return 1
 		}
 	}
-	var agent analysis.Agent
+	var (
+		agent  analysis.Agent
+		runner analysis.Runner
+	)
 	if cfg.TemporalAddress != "" {
-		sessions, err := stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger)
+		workers, err := stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger)
 		if err != nil {
 			logger.Error("refusing to start", slog.String("error", err.Error()))
 			return 1
 		}
-		defer sessions.Close()
-		agent = sessions
+		defer workers.Close()
+		agent, runner = workers, workers
 	}
-	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, agent, logger), logger).Run(ctx); err != nil {
+	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, agent, runner, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -154,11 +157,12 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 
 // api is svc's handlers, with the analysis routes go/service leaves to this
 // service served by internal/analysis. Agent, when set, is woken by each
-// member's message. A worker, when identity is set, is bound to every spec's
-// session, verified by reviewer for audience: it reaches the routes
-// worker.Allowed names, for the specs whose session has opened, as a member
-// reaches them.
-func api(svc service.Config, identity, audience string, reviewer worker.Reviewer, agent analysis.Agent, logger *slog.Logger) analysis.Mount {
+// member's message; runner, when set, starts each Analysis. A worker, when
+// identity is set, is bound to every spec's session and every Analysis
+// started, verified by reviewer for audience: it reaches the routes
+// worker.Allowed names, for what its bindings reach, as a member reaches
+// them.
+func api(svc service.Config, identity, audience string, reviewer worker.Reviewer, agent analysis.Agent, runner analysis.Runner, logger *slog.Logger) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
 	if identity != "" {
 		admit = (&worker.Admission{Identity: identity, Audience: audience, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
@@ -177,6 +181,7 @@ func api(svc service.Config, identity, audience string, reviewer worker.Reviewer
 			Now:      svc.Now,
 			Worker:   identity,
 			Agent:    agent,
+			Runner:   runner,
 			Logger:   logger,
 		}),
 	}

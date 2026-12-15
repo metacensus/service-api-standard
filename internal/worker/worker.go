@@ -1,12 +1,12 @@
-// Package worker admits the worker the service binds to analyses' sessions:
-// its pod's projected Kubernetes service-account token, bound to the API's
-// audience and checked with a TokenReview, as metacensus/library-api#280's
-// Part B settles it. A verified worker carries its kind on the request
-// context, never in a string the caller sends, and reaches only the routes
-// Allowed names, for the records of a spec whose session has opened; every
-// other analysis or run route, and every other record, refuses it 403
-// not_member, and every other route that takes a session 401, as the session
-// middleware answers any token it does not hold.
+// Package worker admits the worker the service binds to specs' sessions and
+// to the Analyses it starts: its pod's projected Kubernetes service-account
+// token, bound to the API's audience and checked with a TokenReview, as
+// metacensus/library-api#280's Part B settles it. A verified worker carries
+// its kind on the request context, never in a string the caller sends, and
+// reaches only the routes Allowed names, for the records a binding of its
+// names, as Reach says; every other analysis or run route, and every other
+// record, refuses it 403 not_member, and every other route that takes a
+// session 401, as the session middleware answers any token it does not hold.
 package worker
 
 import (
@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,10 +26,12 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// Allowed are the RPCs a worker bound to a spec's session reaches.
-// UpdateAnalysis is among them, for the analyses of a spec whose session has
-// opened, so go/service answers it not_runner, as the contract does to any
-// caller but an analysis's own worker.
+// Allowed are the RPCs a bound worker reaches. A spec's session reaches every
+// one; an Analysis's, its own GetAnalysis and UpdateAnalysis, GetAnalysisSpec
+// and ListResults and GetResult. UpdateAnalysis is reached for a spec's
+// analyses, so go/service answers it not_runner as the contract does any
+// caller but an analysis's own worker, and for an Analysis that has left
+// Running, so go/service answers it finished.
 var Allowed = map[string]bool{
 	"GetAnalysis":          true,
 	"GetAnalysisSpec":      true,
@@ -48,18 +51,33 @@ type Reviewer interface {
 	Review(ctx context.Context, token string) (string, error)
 }
 
-// Scope reports whether a spec of the topic whose session has opened is the
-// spec named, the spec of the analysis named, or a spec one of whose
-// revisions reads the run named; the request names one of the three.
+// Reach is what a request asks of a worker's bindings: the topic, and one of
+// a spec, an analysis or a run.
+//
+// A spec's session, once opened, reaches the spec at any revision, its
+// analyses, and the run any of its revisions reads. An Analysis whose runner
+// is Identity reaches, while Running, itself, its spec at its spec_revision,
+// and the run that revision reads; Finished reaches it after.
+type Reach struct {
+	Identity, TopicID         string
+	SpecID, AnalysisID, RunID string
+	// Revision is the spec revision GetAnalysisSpec reads; 0, its latest,
+	// which only a session reaches.
+	Revision uint32
+	// Finished reaches an Analysis that has left Running.
+	Finished bool
+}
+
+// Scope reports whether a binding of the topic reaches what a request names.
 type Scope interface {
-	SessionReaches(ctx context.Context, topicID, specID, analysisID, runID string) (bool, error)
+	Reaches(ctx context.Context, reach Reach) (bool, error)
 }
 
 // Admission admits Identity, verified by Reviewer, on the routes Allowed
 // names, for what Scope reaches.
 type Admission struct {
 	// Identity is the reviewed user the service binds to every spec's
-	// session: "system:serviceaccount:<namespace>:<name>".
+	// session and every Analysis: "system:serviceaccount:<namespace>:<name>".
 	Identity string
 	// Audience is the API's, the one Reviewer reviews a token for.
 	Audience string
@@ -104,7 +122,7 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 				server.WriteError(w, unavailable(err))
 				return
 			}
-			reaches, err := a.reaches(r, rpc)
+			reaches, err := a.reaches(r, rpc, user)
 			switch {
 			case err != nil:
 				server.WriteError(w, unavailable(err))
@@ -160,20 +178,28 @@ func (au *audiences) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*[]string)(au))
 }
 
-// reaches reports whether the session's worker reaches rpc's record.
-func (a *Admission) reaches(r *http.Request, rpc string) (bool, error) {
+// reaches reports whether a binding of the worker identity reaches rpc's
+// record.
+func (a *Admission) reaches(r *http.Request, rpc, identity string) (bool, error) {
 	if !Allowed[rpc] {
 		return false, nil
 	}
-	topic := r.PathValue("topicId")
+	reach := Reach{Identity: identity, TopicID: r.PathValue("topicId")}
 	switch rpc {
-	case "GetAnalysis", "UpdateAnalysis":
-		return a.Scope.SessionReaches(r.Context(), topic, "", r.PathValue("analysisId"), "")
+	case "GetAnalysis":
+		reach.AnalysisID = r.PathValue("analysisId")
+	case "UpdateAnalysis":
+		reach.AnalysisID, reach.Finished = r.PathValue("analysisId"), true
 	case "ListResults", "GetResult":
-		return a.Scope.SessionReaches(r.Context(), topic, "", "", r.PathValue("runId"))
+		reach.RunID = r.PathValue("runId")
+	case "GetAnalysisSpec":
+		reach.SpecID = r.PathValue("analysisSpecId")
+		revision, _ := strconv.ParseUint(r.URL.Query().Get("revision"), 10, 32)
+		reach.Revision = uint32(revision)
 	default:
-		return a.Scope.SessionReaches(r.Context(), topic, r.PathValue("analysisSpecId"), "", "")
+		reach.SpecID = r.PathValue("analysisSpecId")
 	}
+	return a.Scope.Reaches(r.Context(), reach)
 }
 
 func unavailable(err error) *server.Error {
