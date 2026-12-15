@@ -207,7 +207,7 @@ func TestAnalyses_HoldsCell(t *testing.T) {
 func TestAnalyses_Reaches(t *testing.T) {
 	ctx := t.Context()
 	as := postgres.NewAnalyses(pgtest.Shared(t))
-	topicID, runID, boundRun, revisedRun := store.NewID(store.TopicID), store.NewID(store.RunID), store.NewID(store.RunID), store.NewID(store.RunID)
+	topicID, runID, boundRun, revisedRun, doneRun := store.NewID(store.TopicID), store.NewID(store.RunID), store.NewID(store.RunID), store.NewID(store.RunID), store.NewID(store.RunID)
 	spec := func(open bool, run string) string {
 		id := store.NewID(store.AnalysisSpecID)
 		if err := as.CreateAnalysisSpec(ctx, &v1.AnalysisSpec{Id: id, TopicId: topicID, Revision: 1, Sandbox: v1.AnalysisSandbox_StatsPython,
@@ -238,9 +238,13 @@ func TestAnalyses_Reaches(t *testing.T) {
 		Selection: &v1.AnalysisSelection{RunId: revisedRun}}); err != nil {
 		t.Fatal(err)
 	}
-	ofOpened, running, finished := analysis(opened), analysis(closed), analysis(closed)
-	if err := as.UpdateAnalysis(ctx, "runner", &v1.Analysis{Id: finished, TopicId: topicID, AnalysisSpecId: closed, SpecRevision: 1, Status: v1.Analysis_Complete}); err != nil {
-		t.Fatal(err)
+	// done's only Analysis has finished.
+	done := spec(false, doneRun)
+	ofOpened, running, finished, doneOnly := analysis(opened), analysis(closed), analysis(closed), analysis(done)
+	for _, a := range []struct{ id, spec string }{{finished, closed}, {doneOnly, done}} {
+		if err := as.UpdateAnalysis(ctx, "runner", &v1.Analysis{Id: a.id, TopicId: topicID, AnalysisSpecId: a.spec, SpecRevision: 1, Status: v1.Analysis_Complete}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	session := func(r worker.Reach) worker.Reach { r.TopicID = topicID; return r }
 	runner := func(r worker.Reach) worker.Reach { r.TopicID, r.Identity = topicID, "runner"; return r }
@@ -268,6 +272,8 @@ func TestAnalyses_Reaches(t *testing.T) {
 		{"another revision's run", runner(worker.Reach{RunID: revisedRun}), false},
 		{"its finished analysis", runner(worker.Reach{AnalysisID: finished}), false},
 		{"its finished analysis, to post", runner(worker.Reach{AnalysisID: finished, Finished: true}), true},
+		{"the spec of a finished analysis alone", runner(worker.Reach{SpecID: done, Revision: 1}), false},
+		{"the run of a finished analysis alone", runner(worker.Reach{RunID: doneRun}), false},
 	}
 	for _, tc := range cases {
 		got, err := as.Reaches(ctx, tc.reach)

@@ -3,10 +3,10 @@
 // token, bound to the API's audience and checked with a TokenReview, as
 // metacensus/library-api#280's Part B settles it. A verified worker carries
 // its kind on the request context, never in a string the caller sends, and
-// reaches only the routes Allowed names, for the records a binding of its
-// names, as Reach says; every other analysis or run route, and every other
-// record, refuses it 403 not_member, and every other route that takes a
-// session 401, as the session middleware answers any token it does not hold.
+// reaches only what Allowed and Reach name; every other analysis or run route,
+// and every other record, refuses it 403 not_member, and every other route
+// that takes a session 401, as the session middleware answers any token it
+// does not hold.
 package worker
 
 import (
@@ -26,12 +26,7 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// Allowed are the RPCs a bound worker reaches. A spec's session reaches every
-// one; an Analysis's, its own GetAnalysis and UpdateAnalysis, GetAnalysisSpec
-// and ListResults and GetResult. UpdateAnalysis is reached for a spec's
-// analyses, so go/service answers it not_runner as the contract does any
-// caller but an analysis's own worker, and for an Analysis that has left
-// Running, so go/service answers it finished.
+// Allowed are the RPCs a bound worker reaches; Reach says which records.
 var Allowed = map[string]bool{
 	"GetAnalysis":          true,
 	"GetAnalysisSpec":      true,
@@ -57,7 +52,12 @@ type Reviewer interface {
 // A spec's session, once opened, reaches the spec at any revision, its
 // analyses, and the run any of its revisions reads. An Analysis whose runner
 // is Identity reaches, while Running, itself, its spec at its spec_revision,
-// and the run that revision reads; Finished reaches it after.
+// and the run that revision reads.
+//
+// UpdateAnalysis is reached for a session's analyses, so go/service answers
+// it not_runner, as the contract does any caller but an analysis's own
+// worker; and, with Finished, for an Analysis that has left Running, so
+// go/service answers it finished.
 type Reach struct {
 	Identity, TopicID         string
 	SpecID, AnalysisID, RunID string

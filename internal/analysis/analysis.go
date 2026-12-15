@@ -38,7 +38,8 @@ type Config struct {
 	// Agent is told of each member's message once it is stored; nil tells
 	// none.
 	Agent Agent
-	// Logger records an agent that was not told; defaults to slog.Default.
+	// Logger records the failures the service does not answer; defaults to
+	// slog.Default.
 	Logger *slog.Logger
 	// Worker is the caller the service binds to every spec's session, the one
 	// ReplyAnalysisMessage admits, and to every Analysis it starts, the one
@@ -50,7 +51,6 @@ type Config struct {
 	Runner Runner
 }
 
-// Runner starts an Analysis's worker.
 type Runner interface {
 	// Runs reports whether an Analysis in sandbox has a worker to run it.
 	Runs(sandbox v1.AnalysisSandbox_Kind) bool
@@ -185,10 +185,9 @@ func (r *Routes) ListAnalysisMessages(ctx context.Context, req *v1.AnalysisMessa
 	return &v1.AnalysisMessageList{Items: items}, nil
 }
 
-// CreateAnalysis refuses what go/service's refuses, in its order, then
-// stores the Analysis Running, bound to the worker, and starts it. A sandbox
-// no worker runs is 503 before anything is stored; a worker that does not
-// start leaves the Analysis Failed, and is 503 too.
+// CreateAnalysis is go/service's, but a sandbox no worker runs answers 503
+// before anything is stored, and a worker that does not start leaves the
+// Analysis Failed behind a 503 that carries no id.
 func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateRequest) (*v1.Analysis, error) {
 	caller, merr := r.member(ctx, req.GetTopicId())
 	if merr != nil {
@@ -238,9 +237,6 @@ func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateReque
 	return record, nil
 }
 
-// start starts record's worker, past the request's cancellation and within
-// startTimeout. One that does not start is logged, and record is posted
-// Failed for it.
 func (r *Routes) start(ctx context.Context, record *v1.Analysis) error {
 	ctx = context.WithoutCancel(ctx)
 	startCtx, cancel := context.WithTimeout(ctx, startTimeout)
@@ -249,28 +245,21 @@ func (r *Routes) start(ctx context.Context, record *v1.Analysis) error {
 	if err == nil {
 		return nil
 	}
-	r.cfg.Logger.Error("the analysis's worker was not started",
-		slog.String("event", "analysis_unstarted"),
-		slog.String("analysis_id", record.GetId()),
-		slog.String("error", err.Error()))
 	failed := proto.Clone(record).(*v1.Analysis)
 	failed.Recorded = timestamppb.New(r.cfg.Now())
 	failed.Status = v1.Analysis_Failed
 	failed.Error = unstarted
-	if ferr := r.cfg.Analyses.UpdateAnalysis(ctx, r.cfg.Worker, failed); ferr != nil {
-		r.cfg.Logger.Error("the unstarted analysis was not posted Failed",
-			slog.String("event", "analysis_unfailed"),
-			slog.String("analysis_id", record.GetId()),
-			slog.String("error", ferr.Error()))
+	attrs := []any{slog.String("event", "analysis_unstarted"), slog.String("analysis_id", record.GetId()), slog.String("error", err.Error())}
+	if perr := r.cfg.Analyses.UpdateAnalysis(ctx, r.cfg.Worker, failed); perr != nil {
+		attrs = append(attrs, slog.String("post_error", perr.Error()))
 	}
+	r.cfg.Logger.Error("the analysis's worker was not started", attrs...)
 	return err
 }
 
-// startTimeout bounds how long a create waits on the analysis's workflow.
 const startTimeout = 5 * time.Second
 
-// unstarted is why an Analysis whose worker did not start failed, for a
-// person.
+// unstarted is why an Analysis whose worker did not start failed.
 const unstarted = "the stats worker could not be started"
 
 // UpdateAnalysisSpec is go/service's, with the store's SandboxChanged

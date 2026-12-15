@@ -267,11 +267,13 @@ func TestSendAnalysisMessage_WakesTheAgent(t *testing.T) {
 
 // analyses holds specID at revision 1, confirmed, in StatsPython; 2,
 // confirmed, naming no sandbox; 3, unconfirmed; and 4, confirmed, in StatsR.
-// It records each Analysis created and each update, with its caller.
+// It records each Analysis created and each update, with its caller, and
+// fails each update with postErr.
 type analyses struct {
 	conversation.Store
 	created, updated []*v1.Analysis
 	runner, updater  string
+	postErr          error
 }
 
 func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision uint32) (*v1.AnalysisSpec, error) {
@@ -296,7 +298,7 @@ func (a *analyses) CreateAnalysis(_ context.Context, record *v1.Analysis, runner
 
 func (a *analyses) UpdateAnalysis(_ context.Context, caller string, record *v1.Analysis) error {
 	a.updated, a.updater = append(a.updated, record), caller
-	return nil
+	return a.postErr
 }
 
 // runner runs StatsPython alone, records each start, and fails with err.
@@ -325,30 +327,32 @@ func TestCreateAnalysis(t *testing.T) {
 		worker   string
 		noRunner bool
 		startErr error
+		postErr  error
 		req      *v1.AnalysisCreateRequest
 		want     string
 		stored   bool
 	}{
-		{"success - the revision's sandbox", member, worker, false, nil, create(1, v1.AnalysisSandbox_Unspecified), "", true},
-		{"success - the request's sandbox, the revision naming none", member, worker, false, nil, create(2, py), "", true},
-		{"success - the request naming the revision's sandbox", member, worker, false, nil, create(1, py), "", true},
-		{"error - not a member", worker, worker, false, nil, create(1, py), "not_member", false},
-		{"error - an unknown topic", member, worker, false, nil, &v1.AnalysisCreateRequest{TopicId: "topic-2", AnalysisSpecId: specID, SpecRevision: 1}, "not_found", false},
-		{"error - revision 0", member, worker, false, nil, create(0, py), "analysis_invalid", false},
-		{"error - a sandbox the contract does not name", member, worker, false, nil, create(1, 9), "analysis_invalid", false},
-		{"error - an unknown revision", member, worker, false, nil, create(9, py), "not_found", false},
-		{"error - an unconfirmed revision", member, worker, false, nil, create(3, py), "unconfirmed", false},
-		{"error - no sandbox named", member, worker, false, nil, create(2, v1.AnalysisSandbox_Unspecified), "sandbox_required", false},
-		{"error - a sandbox other than the revision's", member, worker, false, nil, create(1, v1.AnalysisSandbox_StatsR), "invalid_content", false},
-		{"error - a sandbox no worker runs", member, worker, false, nil, create(4, v1.AnalysisSandbox_Unspecified), "unavailable", false},
-		{"error - no runner configured", member, worker, true, nil, create(1, py), "unavailable", false},
-		{"error - no worker bound", member, "", false, nil, create(1, py), "unavailable", false},
-		{"error - a worker that does not start", member, worker, false, errors.New("temporal down"), create(1, py), "unavailable", true},
+		{"success - the revision's sandbox", member, worker, false, nil, nil, create(1, v1.AnalysisSandbox_Unspecified), "", true},
+		{"success - the request's sandbox, the revision naming none", member, worker, false, nil, nil, create(2, py), "", true},
+		{"success - the request naming the revision's sandbox", member, worker, false, nil, nil, create(1, py), "", true},
+		{"error - not a member", worker, worker, false, nil, nil, create(1, py), "not_member", false},
+		{"error - an unknown topic", member, worker, false, nil, nil, &v1.AnalysisCreateRequest{TopicId: "topic-2", AnalysisSpecId: specID, SpecRevision: 1}, "not_found", false},
+		{"error - revision 0", member, worker, false, nil, nil, create(0, py), "analysis_invalid", false},
+		{"error - a sandbox the contract does not name", member, worker, false, nil, nil, create(1, 9), "analysis_invalid", false},
+		{"error - an unknown revision", member, worker, false, nil, nil, create(9, py), "not_found", false},
+		{"error - an unconfirmed revision", member, worker, false, nil, nil, create(3, py), "unconfirmed", false},
+		{"error - no sandbox named", member, worker, false, nil, nil, create(2, v1.AnalysisSandbox_Unspecified), "sandbox_required", false},
+		{"error - a sandbox other than the revision's", member, worker, false, nil, nil, create(1, v1.AnalysisSandbox_StatsR), "invalid_content", false},
+		{"error - a sandbox no worker runs", member, worker, false, nil, nil, create(4, v1.AnalysisSandbox_Unspecified), "unavailable", false},
+		{"error - no runner configured", member, worker, true, nil, nil, create(1, py), "unavailable", false},
+		{"error - no worker bound", member, "", false, nil, nil, create(1, py), "unavailable", false},
+		{"error - a worker that does not start", member, worker, false, errors.New("temporal down"), nil, create(1, py), "unavailable", true},
+		{"error - a worker that does not start, and a Failed post that fails", member, worker, false, errors.New("temporal down"), errors.New("db down"), create(1, py), "unavailable", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			fa, rn := &analyses{}, &runner{err: tc.startErr}
+			fa, rn := &analyses{postErr: tc.postErr}, &runner{err: tc.startErr}
 			cfg := Config{Store: fakeStore{}, Analyses: fa, Worker: tc.worker, Runner: rn, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
 			if tc.noRunner {
 				cfg.Runner = nil
@@ -381,8 +385,8 @@ func TestCreateAnalysis(t *testing.T) {
 				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the stats worker could not be started" {
 				t.Errorf("updated %v as %q, want the analysis Failed, by %s", fa.updated, fa.updater, worker)
 			}
-			if !strings.Contains(logs.String(), "analysis_unstarted") {
-				t.Errorf("logged %s, want analysis_unstarted", logs.String())
+			if !strings.Contains(logs.String(), "analysis_unstarted") || strings.Contains(logs.String(), "post_error") != (tc.postErr != nil) {
+				t.Errorf("logged %s, want analysis_unstarted, with a post_error only when the post failed", logs.String())
 			}
 		})
 	}

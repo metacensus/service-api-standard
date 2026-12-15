@@ -159,9 +159,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 // service served by internal/analysis. Agent, when set, is woken by each
 // member's message; runner, when set, starts each Analysis. A worker, when
 // identity is set, is bound to every spec's session and every Analysis
-// started, verified by reviewer for audience: it reaches the routes
-// worker.Allowed names, for what its bindings reach, as a member reaches
-// them.
+// started, verified by reviewer for audience.
 func api(svc service.Config, identity, audience string, reviewer worker.Reviewer, agent analysis.Agent, runner analysis.Runner, logger *slog.Logger) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
 	if identity != "" {
