@@ -18,7 +18,6 @@ import (
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -130,27 +129,9 @@ func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateReque
 	if merr != nil {
 		return nil, merr
 	}
-	if req.GetSpecRevision() == 0 {
-		return nil, analysisInvalid("an analysis needs a spec revision")
-	}
-	if req.GetSandbox() != v1.AnalysisSandbox_Unspecified && !known(req.GetSandbox()) {
-		return nil, analysisInvalid("the sandbox is not one the contract names")
-	}
-	spec, err := r.cfg.Analyses.GetAnalysisSpec(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetSpecRevision())
+	sandbox, err := service.CheckAnalysisCreate(ctx, r.cfg.Analyses, req)
 	if err != nil {
-		return nil, mapErr(err)
-	}
-	if spec.GetConfirmation() == nil {
-		return nil, mapErr(store.Unconfirmed)
-	}
-	sandbox, want := spec.GetSandbox(), req.GetSandbox()
-	switch {
-	case want == v1.AnalysisSandbox_Unspecified && sandbox == v1.AnalysisSandbox_Unspecified:
-		return nil, &server.Error{Status: http.StatusConflict, Code: "sandbox_required", Message: "neither the request nor the revision names a sandbox"}
-	case want != v1.AnalysisSandbox_Unspecified && sandbox != v1.AnalysisSandbox_Unspecified && want != sandbox:
-		return nil, invalidContent("the sandbox differs from the revision's")
-	case sandbox == v1.AnalysisSandbox_Unspecified:
-		sandbox = want
+		return nil, err
 	}
 	if r.cfg.Worker == "" || r.cfg.Runner == nil || !r.cfg.Runner.Runs(sandbox) {
 		return nil, unavailable("no runner for analyses in this sandbox is configured")
@@ -227,16 +208,8 @@ func callerOf(ctx context.Context) (string, *server.Error) {
 	return id, nil
 }
 
-func analysisInvalid(msg string) *server.Error {
-	return &server.Error{Status: http.StatusBadRequest, Code: "analysis_invalid", Message: msg}
-}
-
 func unavailable(msg string) *server.Error {
 	return &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: msg}
-}
-
-func invalidContent(msg string) *server.Error {
-	return &server.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_content", Message: msg}
 }
 
 // mapErr turns a store error into the contract's response, as go/service's
@@ -259,10 +232,4 @@ func mapErr(err error) *server.Error {
 	default:
 		return e(http.StatusInternalServerError, "internal", "internal error")
 	}
-}
-
-// known reports whether e is a value of its enum other than Unspecified.
-func known(e protoreflect.Enum) bool {
-	n := e.Number()
-	return n != 0 && e.Descriptor().Values().ByNumber(n) != nil
 }
