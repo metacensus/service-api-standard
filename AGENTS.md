@@ -28,5 +28,4 @@ For an assistant writing a new store test: prove a promise of api's `go/store` b
 
 ## Not yet
 
-- **Sessions** are `auth.MemorySessions`: a restart logs everyone out and the service runs as one replica. A Postgres `auth.Sessions`, proven by api's `sessiontest`, is next.
 - **CORS** is the operator's (see `metacensus/library-api` README, "Open questions").
