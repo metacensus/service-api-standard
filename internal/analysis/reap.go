@@ -31,6 +31,7 @@ type RunningAnalyses interface {
 	// still Running whose record was recorded before cutoff, with ids after
 	// afterID, in id order.
 	ListRunningAnalyses(ctx context.Context, cutoff time.Time, afterID string, limit int) ([]*v1.Analysis, error)
+	AnalysisRunner(ctx context.Context, topicID, analysisID string) (string, error)
 	UpdateAnalysis(ctx context.Context, callerID string, record *v1.Analysis) error
 }
 
@@ -41,12 +42,11 @@ type Workflows interface {
 	Gone(ctx context.Context, analysisID string) (bool, error)
 }
 
-// Reaper posts Failed, as Worker, each Analysis still Running past reapGrace
-// whose workflow is gone, so its worker's reach ends with it.
+// Reaper posts Failed, as its runner, each Analysis still Running past
+// reapGrace whose workflow is gone, so its worker's reach ends with it.
 type Reaper struct {
 	Analyses  RunningAnalyses
 	Workflows Workflows
-	Worker    string
 	Now       func() time.Time
 	Logger    *slog.Logger
 }
@@ -98,11 +98,17 @@ func (r *Reaper) reapOne(ctx context.Context, record *v1.Analysis) {
 	if !gone {
 		return
 	}
+	runner, err := r.Analyses.AnalysisRunner(ctx, record.GetTopicId(), record.GetId())
+	if err != nil {
+		r.Logger.Warn("the analysis was not posted failed", slog.String("event", "analysis_reap_unposted"),
+			slog.String("analysis_id", record.GetId()), slog.String("error", err.Error()))
+		return
+	}
 	failed := proto.Clone(record).(*v1.Analysis)
 	failed.Recorded = timestamppb.New(r.Now())
 	failed.Status = v1.Analysis_Failed
 	failed.Error = ended
-	switch err := r.Analyses.UpdateAnalysis(ctx, r.Worker, failed); {
+	switch err := r.Analyses.UpdateAnalysis(ctx, runner, failed); {
 	case err == nil:
 		r.Logger.Info("the analysis's workflow ended without a result", slog.String("event", "analysis_reaped"), slog.String("analysis_id", record.GetId()))
 	case store.KindOf(err) == store.Finished:

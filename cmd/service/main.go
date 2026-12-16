@@ -90,16 +90,14 @@ func run(logger *slog.Logger) int {
 		}
 		defer workers.Close()
 		agent, runner = workers, workers
-		if cfg.AnalysisWorker != "" {
-			reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Worker: cfg.AnalysisWorker, Now: svc.Now, Logger: logger}
-			var reaping sync.WaitGroup
-			reaping.Go(func() { reaper.Run(ctx) })
-			// The reaper stops before the client and the pool close, however the server ends.
-			defer func() {
-				stop()
-				reaping.Wait()
-			}()
-		}
+		reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Now: svc.Now, Logger: logger}
+		var reaping sync.WaitGroup
+		reaping.Go(func() { reaper.Run(ctx) })
+		// The reaper stops before the client and the pool close, however the server ends.
+		defer func() {
+			stop()
+			reaping.Wait()
+		}()
 	}
 	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, agent, runner, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
