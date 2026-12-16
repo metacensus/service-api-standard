@@ -6,10 +6,14 @@ package stats
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	enums "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	temporallog "go.temporal.io/sdk/log"
 )
@@ -37,16 +41,18 @@ func SessionWorkflowID(specID string) string { return "analysis-session/" + spec
 // AnalysisWorkflowID is an Analysis's workflow's id.
 func AnalysisWorkflowID(analysisID string) string { return "analysis/" + analysisID }
 
-// Starter is the client calls Workers makes.
-type Starter interface {
+// Client is the client calls Workers makes.
+type Client interface {
 	SignalWithStartWorkflow(ctx context.Context, workflowID, signalName string, signalArg any,
 		options client.StartWorkflowOptions, workflow any, workflowArgs ...any) (client.WorkflowRun, error)
 	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
+	DescribeWorkflowExecution(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error)
 }
 
-// Workers is analysis.Agent and analysis.Runner over Temporal.
+// Workers is analysis.Agent, analysis.Runner and analysis.Workflows over
+// Temporal.
 type Workers struct {
-	Starter   Starter
+	Client    Client
 	TaskQueue string
 	// close releases the client Dial made.
 	close func()
@@ -71,7 +77,7 @@ func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Workers, 
 	if err != nil {
 		return nil, fmt.Errorf("stats: temporal client: %w", err)
 	}
-	return &Workers{Starter: c, TaskQueue: taskQueue, close: c.Close}, nil
+	return &Workers{Client: c, TaskQueue: taskQueue, close: c.Close}, nil
 }
 
 // Wake signal-with-starts the session of record's spec. The workflow's
@@ -84,7 +90,7 @@ func (w *Workers) Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, rec
 	id := SessionWorkflowID(record.GetAnalysisSpecId())
 	spec := &v1.AnalysisMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId()}
 	signal := &v1.AnalysisMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId(), After: record.GetSeq() - 1}
-	_, err := w.Starter.SignalWithStartWorkflow(ctx, id, MessageSignal, signal,
+	_, err := w.Client.SignalWithStartWorkflow(ctx, id, MessageSignal, signal,
 		client.StartWorkflowOptions{ID: id, TaskQueue: w.TaskQueue}, workflow, spec)
 	if err != nil {
 		return fmt.Errorf("stats: signal-with-start %s: %w", id, err)
@@ -105,10 +111,25 @@ func (w *Workers) Start(ctx context.Context, record *v1.Analysis) error {
 		return fmt.Errorf("stats: no analysis workflow for sandbox %s", record.GetSandbox())
 	}
 	id := AnalysisWorkflowID(record.GetId())
-	_, err := w.Starter.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: w.TaskQueue}, workflow,
+	_, err := w.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: w.TaskQueue}, workflow,
 		&v1.AnalysisGetRequest{TopicId: record.GetTopicId(), AnalysisId: record.GetId()})
 	if err != nil {
 		return fmt.Errorf("stats: start %s: %w", id, err)
 	}
 	return nil
+}
+
+// Gone reports whether analysisID's workflow has ended, in any state, or
+// Temporal holds none by its id.
+func (w *Workers) Gone(ctx context.Context, analysisID string) (bool, error) {
+	id := AnalysisWorkflowID(analysisID)
+	resp, err := w.Client.DescribeWorkflowExecution(ctx, id, "")
+	var notFound *serviceerror.NotFound
+	switch {
+	case errors.As(err, &notFound):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("stats: describe %s: %w", id, err)
+	}
+	return resp.GetWorkflowExecutionInfo().GetStatus() != enums.WORKFLOW_EXECUTION_STATUS_RUNNING, nil
 }

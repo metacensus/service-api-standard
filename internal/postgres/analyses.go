@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -153,6 +154,13 @@ func (a *Analyses) AnalysisRunner(ctx context.Context, topicID, analysisID strin
 func (a *Analyses) ListAnalyses(ctx context.Context, topicID string) ([]*v1.Analysis, error) {
 	return many(ctx, a.pool, "ListAnalyses", func() *v1.Analysis { return &v1.Analysis{} },
 		`SELECT record FROM analyses WHERE topic_id = $1 ORDER BY seq`, topicID)
+}
+
+// ListRunningAnalyses is as analysis.RunningAnalyses declares it.
+func (a *Analyses) ListRunningAnalyses(ctx context.Context, cutoff time.Time, afterID string, limit int) ([]*v1.Analysis, error) {
+	return many(ctx, a.pool, "ListRunningAnalyses", func() *v1.Analysis { return &v1.Analysis{} },
+		`SELECT record FROM analyses WHERE running AND (record->>'recorded')::timestamptz < $1 AND id > $2 ORDER BY id LIMIT $3`,
+		cutoff, afterID, limit)
 }
 
 func (a *Analyses) UpdateAnalysis(ctx context.Context, callerID string, record *v1.Analysis) error {
