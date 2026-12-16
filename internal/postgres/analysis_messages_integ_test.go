@@ -8,7 +8,6 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 
-	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/worker"
@@ -39,7 +38,10 @@ func (c *chat) message(role v1.AnalysisMessage_Role, text string) *v1.AnalysisMe
 // send returns the message stored and the sandbox of the spec's session.
 func (c *chat) send(text string) (*v1.AnalysisMessage, v1.AnalysisSandbox_Kind, error) {
 	m := c.message(v1.AnalysisMessage_Member, text)
-	sandbox, err := c.as.SendAnalysisMessage(c.t.Context(), m)
+	if err := c.as.SendAnalysisMessage(c.t.Context(), m); err != nil {
+		return m, v1.AnalysisSandbox_Unspecified, err
+	}
+	sandbox, err := c.as.AnalysisSessionSandbox(c.t.Context(), c.topicID, c.specID)
 	return m, sandbox, err
 }
 
@@ -87,7 +89,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 
 	t.Run("error - the first message without a sandbox is refused and opens nothing", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_Unspecified)
-		if _, _, err := c.send("hello"); store.KindOf(err) != conversation.SandboxRequired {
+		if _, _, err := c.send("hello"); store.KindOf(err) != store.SandboxRequired {
 			t.Fatalf("send = %v, want SandboxRequired", err)
 		}
 		if err := c.revise(v1.AnalysisSandbox_StatsR); err != nil {
@@ -141,8 +143,8 @@ func TestAnalyses_Conversation(t *testing.T) {
 			want    store.Kind
 		}{
 			{"a base other than the latest", 2, v1.AnalysisSandbox_StatsPython, store.StaleRevision},
-			{"another sandbox", 1, v1.AnalysisSandbox_StatsR, conversation.SandboxChanged},
-			{"no sandbox", 1, v1.AnalysisSandbox_Unspecified, conversation.SandboxChanged},
+			{"another sandbox", 1, v1.AnalysisSandbox_StatsR, store.SandboxChanged},
+			{"no sandbox", 1, v1.AnalysisSandbox_Unspecified, store.SandboxChanged},
 			{"the latest, in the session's sandbox", 1, v1.AnalysisSandbox_StatsPython, ""},
 		}
 		for _, tc := range cases {
@@ -161,7 +163,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, sb := range []v1.AnalysisSandbox_Kind{v1.AnalysisSandbox_StatsR, v1.AnalysisSandbox_Unspecified} {
-			if err := c.revise(sb); store.KindOf(err) != conversation.SandboxChanged {
+			if err := c.revise(sb); store.KindOf(err) != store.SandboxChanged {
 				t.Errorf("revise to %s = %v, want SandboxChanged", sb, err)
 			}
 		}
@@ -171,10 +173,10 @@ func TestAnalyses_Conversation(t *testing.T) {
 	})
 }
 
-func TestAnalyses_HoldsCell(t *testing.T) {
+func TestRuns_HoldsCell(t *testing.T) {
 	ctx := t.Context()
 	pool := pgtest.Shared(t)
-	runs, as := postgres.NewRuns(pool), postgres.NewAnalyses(pool)
+	runs := postgres.NewRuns(pool)
 	runID, topicID := store.NewID(store.RunID), store.NewID(store.TopicID)
 	if err := runs.CreateRun(ctx, &v1.Run{Id: runID, TopicId: topicID}); err != nil {
 		t.Fatal(err)
@@ -197,7 +199,7 @@ func TestAnalyses_HoldsCell(t *testing.T) {
 		{"no run", topicID, "", &v1.AnalysisCell{RowId: "r1", Field: "n_events"}, false},
 	}
 	for _, tc := range cases {
-		got, err := as.HoldsCell(ctx, tc.topicID, tc.runID, tc.cell)
+		got, err := runs.HoldsCell(ctx, tc.topicID, tc.runID, tc.cell)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: HoldsCell = %v, %v, want %v", tc.name, got, err, tc.want)
 		}
@@ -215,7 +217,7 @@ func TestAnalyses_Reaches(t *testing.T) {
 			t.Fatal(err)
 		}
 		if open {
-			if _, err := as.SendAnalysisMessage(ctx, &v1.AnalysisMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
+			if err := as.SendAnalysisMessage(ctx, &v1.AnalysisMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
 				t.Fatal(err)
 			}
 		}

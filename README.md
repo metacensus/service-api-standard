@@ -2,7 +2,7 @@
 
 The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https://github.com/metacensus/library-api)'s persistence ports, `store.Store` for the records members sign, `store.Unsigned` for the rest, `store.Protocols` for topics' protocols, `store.Reviews` for their evidence questions and reviews, `store.Runs` for the results of extraction runs over their papers, `store.Analyses` for members' analyses, and `store.Bytes` for the bytes of the files members upload, and serves them through that module's shared server, `go/service`. Its sibling, `service-api-chain`, serves the same contract over Hyperledger Fabric.
 
-`go/service` owns the handlers, the auth flow and the status codes, but for a spec's conversation with its agent and `CreateAnalysis`, which it leaves unimplemented and `internal/analysis` serves; this repository owns persistence, configuration, migrations, the process that serves the handlers, and the image. Design decisions are in [AGENTS.md](AGENTS.md).
+`go/service` owns the handlers, the auth flow and the status codes, including a spec's conversation with its agent, but for `CreateAnalysis`, which starts the stats workers, and the wake of the spec's agent after a member's message, which `internal/analysis` serves; this repository owns persistence, configuration, migrations, the process that serves the handlers, and the image. Design decisions are in [AGENTS.md](AGENTS.md).
 
 ## Endpoints
 
