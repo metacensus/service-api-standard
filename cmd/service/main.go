@@ -147,7 +147,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		// routes mounted beside go/service's resolve the same sessions; from
 		// the clock and lifetime go/service is given, so the two cannot
 		// diverge.
-		Sessions:   auth.NewMemorySessionsWith(auth.MemoryConfig{Now: now, RefreshTTL: refreshTTL}),
+		Sessions:   postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
 		Now:        now,
 		RefreshTTL: refreshTTL,
 		Store:      postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
