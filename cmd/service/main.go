@@ -91,7 +91,7 @@ func run(logger *slog.Logger) int {
 		defer workers.Close()
 		agent, runner = workers, workers
 		if cfg.AnalysisWorker != "" {
-			reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Worker: cfg.AnalysisWorker, Now: svc.Now, Logger: logger}
+			reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Now: svc.Now, Logger: logger}
 			var reaping sync.WaitGroup
 			reaping.Go(func() { reaper.Run(ctx) })
 			// The reaper stops before the client and the pool close, however the server ends.
