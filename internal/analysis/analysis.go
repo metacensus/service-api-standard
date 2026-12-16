@@ -1,19 +1,15 @@
-// Package analysis serves the AnalysisRoutes go/service leaves unimplemented:
-// a spec's conversation with its agent, and CreateAnalysis, which starts the
-// Analysis's worker; its Reaper posts Failed an Analysis whose worker ends,
-// or never starts, without posting. It holds UpdateAnalysisSpec to the spec's
-// session.
-// go/service serves the rest of AnalysisRoutes; Mount puts the two together.
-// It goes once go/service serves the conversation itself
-// (metacensus/library-api#325).
+// Package analysis serves the two AnalysisRoutes go/service leaves to the
+// service: SendAnalysisMessage, which wakes the spec's agent once the message
+// is stored, and CreateAnalysis, which starts the Analysis's worker. Its
+// Reaper posts Failed an Analysis whose worker ends, or never starts, without
+// posting. go/service serves the rest of AnalysisRoutes, the conversation
+// among them; Mount puts the two together.
 package analysis
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/metacensus/library-api/go/auth"
@@ -22,18 +18,18 @@ import (
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
-
-	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 )
 
 // Config is what Routes needs.
 type Config struct {
 	// Store holds topics and their members.
 	Store store.Store
-	// Analyses holds specs and their conversations.
-	Analyses conversation.Store
-	// Handlers serves UpdateAnalysisSpec beneath the session's check.
+	// Analyses holds specs, their conversations and analyses.
+	Analyses store.Analyses
+	// Handlers serves the rest of AnalysisRoutes, SendAnalysisMessage's
+	// store write among it.
 	Handlers *service.Handlers
 	// Now mints recorded; defaults to time.Now.
 	Now func() time.Time
@@ -43,9 +39,8 @@ type Config struct {
 	// Logger records the failures the service does not answer; defaults to
 	// slog.Default.
 	Logger *slog.Logger
-	// Worker is the caller the service binds to every spec's session, the one
-	// ReplyAnalysisMessage admits, and to every Analysis it starts, the one
-	// UpdateAnalysis admits; empty binds none. One identity serves every
+	// Worker is the caller the service binds to every Analysis it starts, the
+	// one UpdateAnalysis admits; empty binds none. One identity serves every
 	// session and Analysis, as one stats agent deployment does.
 	Worker string
 	// Runner starts each Analysis's worker; nil, or no Worker, starts none,
@@ -68,8 +63,8 @@ type Agent interface {
 	Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) error
 }
 
-// Routes serves the conversation's routes and UpdateAnalysisSpec; Mount
-// mounts only those.
+// Routes serves SendAnalysisMessage and CreateAnalysis; Mount mounts only
+// those.
 type Routes struct {
 	server.UnimplementedAnalysisRoutes
 	cfg Config
@@ -85,31 +80,21 @@ func New(cfg Config) *Routes {
 	return &Routes{cfg: cfg}
 }
 
+// SendAnalysisMessage is go/service's, then tells the spec's agent of the
+// stored message. A session's sandbox never changes once it opens, so the
+// store's read after the write is the one the write opened or found.
 func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessageSendRequest) (*v1.AnalysisMessage, error) {
-	caller, merr := r.member(ctx, req.GetTopicId())
-	if merr != nil {
-		return nil, merr
-	}
-	if err := checkMessage(req.GetText(), req.GetAbout()); err != nil {
+	record, err := r.cfg.Handlers.SendAnalysisMessage(ctx, req)
+	if err != nil {
 		return nil, err
 	}
-	if _, aerr := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout()); aerr != nil {
-		return nil, aerr
-	}
-	record := &v1.AnalysisMessage{
-		Recorded:       timestamppb.New(r.cfg.Now()),
-		TopicId:        req.GetTopicId(),
-		AnalysisSpecId: req.GetAnalysisSpecId(),
-		Role:           v1.AnalysisMessage_Member,
-		UserId:         caller,
-		Text:           req.GetText(),
-		About:          req.GetAbout(),
-	}
-	// The session's sandbox, as the store's write read it: a revision landing
-	// after heldAbout's read cannot wake the agent in another.
-	sandbox, err := r.cfg.Analyses.SendAnalysisMessage(ctx, record)
+	sandbox, err := r.cfg.Analyses.AnalysisSessionSandbox(ctx, req.GetTopicId(), req.GetAnalysisSpecId())
 	if err != nil {
-		return nil, mapErr(err)
+		r.cfg.Logger.Warn("the spec's session was not read",
+			slog.String("event", "analysis_session_unread"),
+			slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
+			slog.String("error", err.Error()))
+		return record, nil
 	}
 	r.wake(ctx, sandbox, record)
 	return record, nil
@@ -135,57 +120,6 @@ func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, reco
 
 // wakeTimeout bounds how long a send waits on the agent's workflow.
 const wakeTimeout = 5 * time.Second
-
-func (r *Routes) ReplyAnalysisMessage(ctx context.Context, req *v1.AnalysisMessageReplyRequest) (*v1.AnalysisMessage, error) {
-	caller, cerr := callerOf(ctx)
-	if cerr != nil {
-		return nil, cerr
-	}
-	if _, err := r.cfg.Store.GetTopic(ctx, req.GetTopicId()); err != nil {
-		return nil, mapErr(err)
-	}
-	if r.cfg.Worker == "" || caller != r.cfg.Worker {
-		return nil, mapErr(store.NotRunner)
-	}
-	if err := checkMessage(req.GetText(), req.GetAbout()); err != nil {
-		return nil, err
-	}
-	if p := req.GetProposal(); p != nil {
-		if err := checkSpec(&v1.AnalysisSpec{
-			Question: p.GetQuestion(), Selection: p.GetSelection(), Comparability: p.GetComparability(),
-			Plan: p.GetPlan(), Sandbox: p.GetSandbox(),
-		}); err != nil {
-			return nil, messageInvalid("the proposal: " + err.Error())
-		}
-	}
-	if _, err := r.heldAbout(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAbout()); err != nil {
-		return nil, err
-	}
-	record := &v1.AnalysisMessage{
-		Recorded:       timestamppb.New(r.cfg.Now()),
-		TopicId:        req.GetTopicId(),
-		AnalysisSpecId: req.GetAnalysisSpecId(),
-		Role:           v1.AnalysisMessage_Agent,
-		Text:           req.GetText(),
-		About:          req.GetAbout(),
-		Proposal:       req.GetProposal(),
-	}
-	if err := r.cfg.Analyses.ReplyAnalysisMessage(ctx, record); err != nil {
-		return nil, mapErr(err)
-	}
-	return record, nil
-}
-
-func (r *Routes) ListAnalysisMessages(ctx context.Context, req *v1.AnalysisMessageListRequest) (*v1.AnalysisMessageList, error) {
-	if _, merr := r.member(ctx, req.GetTopicId()); merr != nil {
-		return nil, merr
-	}
-	items, err := r.cfg.Analyses.ListAnalysisMessages(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetAfter())
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	return &v1.AnalysisMessageList{Items: items}, nil
-}
 
 // CreateAnalysis is go/service's, but a sandbox no worker runs answers 503
 // before anything is stored, and a worker that does not start leaves the
@@ -264,77 +198,6 @@ const startTimeout = 5 * time.Second
 // unstarted is why an Analysis whose worker did not start failed.
 const unstarted = "the stats worker could not be started"
 
-// UpdateAnalysisSpec is go/service's, with the store's SandboxChanged
-// answered as the contract's 409.
-func (r *Routes) UpdateAnalysisSpec(ctx context.Context, req *v1.AnalysisSpecUpdateRequest) (*v1.AnalysisSpec, error) {
-	spec, err := r.cfg.Handlers.UpdateAnalysisSpec(ctx, req)
-	var e *server.Error
-	if errors.As(err, &e) && store.KindOf(e.Err) == conversation.SandboxChanged {
-		return nil, mapErr(e.Err)
-	}
-	return spec, err
-}
-
-// checkMessage refuses what the contract answers 400 message_invalid.
-func checkMessage(text string, about *v1.AnalysisMessage_About) *server.Error {
-	switch {
-	case strings.TrimSpace(text) == "":
-		return messageInvalid("a message needs text")
-	case about == nil:
-		return nil
-	case about.GetCell() == nil && about.GetAnalysisId() == "" && about.GetQuote() == "":
-		return messageInvalid("an about needs a cell, an analysis or a quote")
-	case (about.GetStep() != "" || about.GetRef() != "") && about.GetAnalysisId() == "":
-		return messageInvalid("an about with a step or a ref needs its analysis")
-	case about.GetRef() != "" && !strings.HasPrefix(about.GetRef(), about.GetStep()+"/"):
-		return messageInvalid("an about's ref does not start with its step")
-	}
-	return nil
-}
-
-// heldAbout refuses an about naming what the spec does not hold: 404 for an
-// unknown spec or analysis, 422 for a cell its latest revision's run does not
-// hold, another spec's analysis, or a ref that analysis's receipt does not
-// hold. It reads before the store's write: a revision landing between the two
-// leaves a cell checked against the run the message was written about.
-func (r *Routes) heldAbout(ctx context.Context, topicID, specID string, about *v1.AnalysisMessage_About) (*v1.AnalysisSpec, *server.Error) {
-	spec, err := r.cfg.Analyses.GetAnalysisSpec(ctx, topicID, specID, 0)
-	if err != nil {
-		return nil, mapErr(err)
-	}
-	if cell := about.GetCell(); cell != nil {
-		held, err := r.cfg.Analyses.HoldsCell(ctx, topicID, spec.GetSelection().GetRunId(), cell)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if !held {
-			return nil, invalidContent("the latest revision's run holds no such cell")
-		}
-	}
-	if id := about.GetAnalysisId(); id != "" {
-		a, err := r.cfg.Analyses.GetAnalysis(ctx, topicID, id)
-		if err != nil {
-			return nil, mapErr(err)
-		}
-		if a.GetAnalysisSpecId() != specID {
-			return nil, invalidContent("the analysis is another spec's")
-		}
-		if ref := about.GetRef(); ref != "" && !holdsRef(a.GetReceipt(), ref) {
-			return nil, invalidContent("the analysis's receipt holds no such ref")
-		}
-	}
-	return spec, nil
-}
-
-func holdsRef(receipt *v1.AnalysisReceipt, ref string) bool {
-	for _, v := range receipt.GetValues() {
-		if v.GetRef() == ref {
-			return true
-		}
-	}
-	return false
-}
-
 // member is the caller, once the caller is a member of the topic, as
 // go/service checks it.
 func (r *Routes) member(ctx context.Context, topicID string) (string, *server.Error) {
@@ -363,10 +226,6 @@ func callerOf(ctx context.Context) (string, *server.Error) {
 	return id, nil
 }
 
-func messageInvalid(msg string) *server.Error {
-	return &server.Error{Status: http.StatusBadRequest, Code: "message_invalid", Message: msg}
-}
-
 func analysisInvalid(msg string) *server.Error {
 	return &server.Error{Status: http.StatusBadRequest, Code: "analysis_invalid", Message: msg}
 }
@@ -380,7 +239,7 @@ func invalidContent(msg string) *server.Error {
 }
 
 // mapErr turns a store error into the contract's response, as go/service's
-// does, and the session's refusals besides.
+// does.
 func mapErr(err error) *server.Error {
 	e := func(status int, code, msg string) *server.Error {
 		return &server.Error{Status: status, Code: code, Message: msg, Err: err}
@@ -396,13 +255,13 @@ func mapErr(err error) *server.Error {
 		return e(http.StatusConflict, "stale_revision", "the revision is not the record's latest")
 	case store.Unconfirmed:
 		return e(http.StatusConflict, "unconfirmed", "no member has confirmed the spec revision")
-	case store.NotRunner:
-		return e(http.StatusForbidden, "not_runner", "the caller is not the worker bound to the write")
-	case conversation.SandboxRequired:
-		return e(http.StatusConflict, "sandbox_required", "the spec's latest revision names no sandbox")
-	case conversation.SandboxChanged:
-		return e(http.StatusConflict, "sandbox_changed", "the sandbox is not the one the spec's session opened in")
 	default:
 		return e(http.StatusInternalServerError, "internal", "internal error")
 	}
+}
+
+// known reports whether e is a value of its enum other than Unspecified.
+func known(e protoreflect.Enum) bool {
+	n := e.Number()
+	return n != 0 && e.Descriptor().Values().ByNumber(n) != nil
 }

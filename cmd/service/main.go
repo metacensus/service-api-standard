@@ -21,7 +21,6 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/metacensus/service-api-standard/internal/analysis"
-	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
@@ -178,6 +177,7 @@ func api(svc service.Config, identity, audience string, reviewer worker.Reviewer
 		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
 		svc.Store = worker.Members{Store: svc.Store}
 	}
+	svc.Worker = identity
 	handlers := service.New(svc)
 	return analysis.Mount{
 		Handlers: handlers,
@@ -185,7 +185,7 @@ func api(svc service.Config, identity, audience string, reviewer worker.Reviewer
 		Admit:    admit,
 		Routes: analysis.New(analysis.Config{
 			Store:    svc.Store,
-			Analyses: svc.Analyses.(conversation.Store),
+			Analyses: svc.Analyses,
 			Handlers: handlers,
 			Now:      svc.Now,
 			Worker:   identity,

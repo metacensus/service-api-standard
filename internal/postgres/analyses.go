@@ -11,8 +11,6 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
-
-	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 )
 
 // Analyses is store.Analyses over Postgres. CreateAnalysis takes no lock: its
@@ -66,7 +64,7 @@ func (a *Analyses) UpdateAnalysisSpec(ctx context.Context, record *v1.AnalysisSp
 		case err != nil:
 			return err
 		case opened && record.GetSandbox() != sandbox:
-			return conversation.SandboxChanged
+			return store.SandboxChanged
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO analysis_spec_revisions (spec_id, revision, record) VALUES ($1, $2, $3)`, record.GetId(), record.GetRevision(), doc); err != nil {
 			return err

@@ -39,6 +39,19 @@ func (r *Runs) ListRuns(ctx context.Context, topicID string) ([]*v1.Run, error) 
 	return many(ctx, r.pool, "ListRuns", func() *v1.Run { return &v1.Run{} }, `SELECT record FROM runs WHERE topic_id = $1 ORDER BY seq`, topicID)
 }
 
+// HoldsCell reports whether a result of the topic's run holds a row keyed
+// cell's row_id with a cell of its field; false for a run the topic does not
+// hold.
+func (r *Runs) HoldsCell(ctx context.Context, topicID, runID string, cell *v1.AnalysisCell) (bool, error) {
+	var held bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM runs r
+		JOIN run_results res ON res.run_id = r.id,
+		jsonb_array_elements(res.record->'rows') AS row, jsonb_array_elements(row->'cells') AS c
+		WHERE r.topic_id = $1 AND r.id = $2 AND row->>'key' = $3 AND c->>'field' = $4)`,
+		topicID, runID, cell.GetRowId(), cell.GetField()).Scan(&held)
+	return held, fail("HoldsCell", err)
+}
+
 func (r *Runs) CreateResult(ctx context.Context, record *v1.Result) error {
 	return r.write(ctx, "CreateResult", record.GetTopicId(), record.GetRunId(), record,
 		`INSERT INTO run_results (id, run_id, paper_id, record) VALUES ($1, $2, $3, $4)`, record.GetId(), record.GetRunId(), record.GetPaperId())

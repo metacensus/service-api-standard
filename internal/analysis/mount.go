@@ -12,7 +12,7 @@ import (
 )
 
 // Served are the RPCs Routes serves in place of go/service's.
-var Served = []string{"SendAnalysisMessage", "ReplyAnalysisMessage", "ListAnalysisMessages", "UpdateAnalysisSpec", "CreateAnalysis"}
+var Served = []string{"SendAnalysisMessage", "CreateAnalysis"}
 
 // served are Served's routes, by "METHOD pattern"; a name the manifest does
 // not hold is a panic, so a renamed RPC fails the build's tests.

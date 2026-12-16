@@ -9,22 +9,17 @@ import (
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 
-	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
-var _ conversation.Store = (*Analyses)(nil)
-
-func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) (v1.AnalysisSandbox_Kind, error) {
+func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {
 	const op = "SendAnalysisMessage"
-	var sandbox v1.AnalysisSandbox_Kind
-	err := fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
+	return fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
 		latest, err := lockSpec(ctx, tx, record.GetTopicId(), record.GetAnalysisSpecId())
 		if err != nil {
 			return err
 		}
-		var opened bool
-		sandbox, opened, err = sessionOf(ctx, tx, record.GetAnalysisSpecId())
+		_, opened, err := sessionOf(ctx, tx, record.GetAnalysisSpecId())
 		switch {
 		case err != nil:
 			return err
@@ -40,9 +35,9 @@ func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisM
 		if err := decode(doc, spec); err != nil {
 			return err
 		}
-		sandbox = spec.GetSandbox()
+		sandbox := spec.GetSandbox()
 		if sandbox == v1.AnalysisSandbox_Unspecified {
-			return conversation.SandboxRequired
+			return store.SandboxRequired
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO analysis_sessions (spec_id, sandbox) VALUES ($1, $2)`,
 			record.GetAnalysisSpecId(), int32(sandbox)); err != nil {
@@ -50,10 +45,6 @@ func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisM
 		}
 		return appendMessage(ctx, tx, record)
 	}))
-	if err != nil {
-		return v1.AnalysisSandbox_Unspecified, err
-	}
-	return sandbox, nil
 }
 
 func (a *Analyses) ReplyAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {
@@ -75,7 +66,7 @@ func (a *Analyses) ReplyAnalysisMessage(ctx context.Context, record *v1.Analysis
 			case p.GetBaseRevision() != latest:
 				return store.StaleRevision
 			case p.GetSandbox() != sandbox:
-				return conversation.SandboxChanged
+				return store.SandboxChanged
 			}
 		}
 		return appendMessage(ctx, tx, record)
@@ -95,14 +86,22 @@ func (a *Analyses) ListAnalysisMessages(ctx context.Context, topicID, specID str
 		`SELECT record FROM analysis_messages WHERE spec_id = $1 AND seq > $2 ORDER BY seq`, specID, int64(after))
 }
 
-func (a *Analyses) HoldsCell(ctx context.Context, topicID, runID string, cell *v1.AnalysisCell) (bool, error) {
-	var held bool
-	err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM runs r
-		JOIN run_results res ON res.run_id = r.id,
-		jsonb_array_elements(res.record->'rows') AS row, jsonb_array_elements(row->'cells') AS c
-		WHERE r.topic_id = $1 AND r.id = $2 AND row->>'key' = $3 AND c->>'field' = $4)`,
-		topicID, runID, cell.GetRowId(), cell.GetField()).Scan(&held)
-	return held, fail("HoldsCell", err)
+// AnalysisSessionSandbox is the sandbox the spec's session opened in, or
+// Unspecified when it has none.
+func (a *Analyses) AnalysisSessionSandbox(ctx context.Context, topicID, specID string) (v1.AnalysisSandbox_Kind, error) {
+	const op = "AnalysisSessionSandbox"
+	var sandbox *int32
+	err := a.pool.QueryRow(ctx, `SELECT (SELECT sandbox FROM analysis_sessions WHERE spec_id = s.id) FROM analysis_specs s WHERE s.topic_id = $1 AND s.id = $2`,
+		topicID, specID).Scan(&sandbox)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return v1.AnalysisSandbox_Unspecified, store.NotFound
+	case err != nil:
+		return v1.AnalysisSandbox_Unspecified, fail(op, err)
+	case sandbox == nil:
+		return v1.AnalysisSandbox_Unspecified, nil
+	}
+	return v1.AnalysisSandbox_Kind(*sandbox), nil
 }
 
 // sessionOf is the sandbox the spec's session opened in, and whether one has.
