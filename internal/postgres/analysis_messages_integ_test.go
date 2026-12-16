@@ -11,6 +11,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
 // chat is a spec held in a fresh store, at revision 1 in sandbox.
@@ -203,14 +204,14 @@ func TestAnalyses_HoldsCell(t *testing.T) {
 	}
 }
 
-func TestAnalyses_SessionReaches(t *testing.T) {
+func TestAnalyses_Reaches(t *testing.T) {
 	ctx := t.Context()
 	as := postgres.NewAnalyses(pgtest.Shared(t))
-	topicID, runID := store.NewID(store.TopicID), store.NewID(store.RunID)
-	spec := func(open bool) string {
+	topicID, runID, boundRun, revisedRun, doneRun := store.NewID(store.TopicID), store.NewID(store.RunID), store.NewID(store.RunID), store.NewID(store.RunID), store.NewID(store.RunID)
+	spec := func(open bool, run string) string {
 		id := store.NewID(store.AnalysisSpecID)
 		if err := as.CreateAnalysisSpec(ctx, &v1.AnalysisSpec{Id: id, TopicId: topicID, Revision: 1, Sandbox: v1.AnalysisSandbox_StatsPython,
-			Selection: &v1.AnalysisSelection{RunId: runID}}); err != nil {
+			Selection: &v1.AnalysisSelection{RunId: run}}); err != nil {
 			t.Fatal(err)
 		}
 		if open {
@@ -218,34 +219,66 @@ func TestAnalyses_SessionReaches(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if err := as.SetAnalysisConfirmation(ctx, &v1.AnalysisConfirmation{TopicId: topicID, AnalysisSpecId: id, Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
 		return id
 	}
-	opened, closed := spec(true), spec(false)
-	if err := as.SetAnalysisConfirmation(ctx, &v1.AnalysisConfirmation{TopicId: topicID, AnalysisSpecId: opened, Revision: 1}); err != nil {
+	analysis := func(specID string) string {
+		id := store.NewID(store.AnalysisID)
+		if err := as.CreateAnalysis(ctx, &v1.Analysis{Id: id, TopicId: topicID, AnalysisSpecId: specID, SpecRevision: 1, Status: v1.Analysis_Running}, "runner"); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// closed has no session; its analyses bind runner alone. Its revision 2
+	// reads revisedRun, which none of them runs.
+	opened, closed := spec(true, runID), spec(false, boundRun)
+	if err := as.UpdateAnalysisSpec(ctx, &v1.AnalysisSpec{Id: closed, TopicId: topicID, Revision: 2, Sandbox: v1.AnalysisSandbox_StatsPython,
+		Selection: &v1.AnalysisSelection{RunId: revisedRun}}); err != nil {
 		t.Fatal(err)
 	}
-	analysisID := store.NewID(store.AnalysisID)
-	if err := as.CreateAnalysis(ctx, &v1.Analysis{Id: analysisID, TopicId: topicID, AnalysisSpecId: opened, SpecRevision: 1, Status: v1.Analysis_Running}, "runner"); err != nil {
-		t.Fatal(err)
+	// done's only Analysis has finished.
+	done := spec(false, doneRun)
+	ofOpened, running, finished, doneOnly := analysis(opened), analysis(closed), analysis(closed), analysis(done)
+	for _, a := range []struct{ id, spec string }{{finished, closed}, {doneOnly, done}} {
+		if err := as.UpdateAnalysis(ctx, "runner", &v1.Analysis{Id: a.id, TopicId: topicID, AnalysisSpecId: a.spec, SpecRevision: 1, Status: v1.Analysis_Complete}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	session := func(r worker.Reach) worker.Reach { r.TopicID = topicID; return r }
+	runner := func(r worker.Reach) worker.Reach { r.TopicID, r.Identity = topicID, "runner"; return r }
 	cases := []struct {
-		name                         string
-		topicID, spec, analysis, run string
-		want                         bool
+		name  string
+		reach worker.Reach
+		want  bool
 	}{
-		{"a spec whose session opened", topicID, opened, "", "", true},
-		{"a spec with no session", topicID, closed, "", "", false},
-		{"an opened spec, from another topic", store.NewID(store.TopicID), opened, "", "", false},
-		{"an opened spec's analysis", topicID, "", analysisID, "", true},
-		{"an unknown analysis", topicID, "", store.NewID(store.AnalysisID), "", false},
-		{"the run an opened spec reads", topicID, "", "", runID, true},
-		{"another run", topicID, "", "", store.NewID(store.RunID), false},
-		{"nothing named", topicID, "", "", "", false},
+		{"a spec whose session opened", session(worker.Reach{SpecID: opened}), true},
+		{"a spec with no session", session(worker.Reach{SpecID: closed}), false},
+		{"an opened spec, from another topic", worker.Reach{TopicID: store.NewID(store.TopicID), SpecID: opened}, false},
+		{"an opened spec's analysis", session(worker.Reach{AnalysisID: ofOpened}), true},
+		{"an unknown analysis", session(worker.Reach{AnalysisID: store.NewID(store.AnalysisID)}), false},
+		{"the run an opened spec reads", session(worker.Reach{RunID: runID}), true},
+		{"another run", session(worker.Reach{RunID: store.NewID(store.RunID)}), false},
+		{"nothing named", session(worker.Reach{}), false},
+		{"its running analysis", runner(worker.Reach{AnalysisID: running}), true},
+		{"its running analysis, as another", session(worker.Reach{Identity: "other", AnalysisID: running}), false},
+		{"its running analysis, from another topic", worker.Reach{TopicID: store.NewID(store.TopicID), Identity: "runner", AnalysisID: running}, false},
+		{"its spec at its revision", runner(worker.Reach{SpecID: closed, Revision: 1}), true},
+		{"its spec at its revision, as another", session(worker.Reach{Identity: "other", SpecID: closed, Revision: 1}), false},
+		{"its spec at another revision", runner(worker.Reach{SpecID: closed, Revision: 2}), false},
+		{"its spec at its latest", runner(worker.Reach{SpecID: closed}), false},
+		{"its revision's run", runner(worker.Reach{RunID: boundRun}), true},
+		{"another revision's run", runner(worker.Reach{RunID: revisedRun}), false},
+		{"its finished analysis", runner(worker.Reach{AnalysisID: finished}), false},
+		{"its finished analysis, to post", runner(worker.Reach{AnalysisID: finished, Finished: true}), true},
+		{"the spec of a finished analysis alone", runner(worker.Reach{SpecID: done, Revision: 1}), false},
+		{"the run of a finished analysis alone", runner(worker.Reach{RunID: doneRun}), false},
 	}
 	for _, tc := range cases {
-		got, err := as.SessionReaches(ctx, tc.topicID, tc.spec, tc.analysis, tc.run)
+		got, err := as.Reaches(ctx, tc.reach)
 		if err != nil || got != tc.want {
-			t.Errorf("%s: SessionReaches = %v, %v, want %v", tc.name, got, err, tc.want)
+			t.Errorf("%s: Reaches = %v, %v, want %v", tc.name, got, err, tc.want)
 		}
 	}
 }

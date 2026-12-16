@@ -10,6 +10,7 @@ import (
 	"github.com/metacensus/library-api/go/store"
 
 	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
+	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
 var _ conversation.Store = (*Analyses)(nil)
@@ -128,15 +129,21 @@ func appendMessage(ctx context.Context, tx pgx.Tx, record *v1.AnalysisMessage) e
 	return err
 }
 
-// SessionReaches is worker.Scope's: whether a spec of the topic whose session
-// has opened is specID, analysisID's spec, or reads runID in a revision.
-func (a *Analyses) SessionReaches(ctx context.Context, topicID, specID, analysisID, runID string) (bool, error) {
+// Reaches is worker.Scope's: whether a spec's session or an Analysis bound to
+// reach.Identity reaches what reach names, as worker.Reach says.
+func (a *Analyses) Reaches(ctx context.Context, reach worker.Reach) (bool, error) {
 	var reaches bool
 	err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analysis_specs s JOIN analysis_sessions ss ON ss.spec_id = s.id
 		WHERE s.topic_id = $1 AND (
 			($2 <> '' AND s.id = $2)
 			OR ($3 <> '' AND EXISTS (SELECT 1 FROM analyses an WHERE an.id = $3 AND an.spec_id = s.id))
-			OR ($4 <> '' AND EXISTS (SELECT 1 FROM analysis_spec_revisions r WHERE r.spec_id = s.id AND r.record->'selection'->>'runId' = $4))))`,
-		topicID, specID, analysisID, runID).Scan(&reaches)
-	return reaches, fail("SessionReaches", err)
+			OR ($4 <> '' AND EXISTS (SELECT 1 FROM analysis_spec_revisions r WHERE r.spec_id = s.id AND r.record->'selection'->>'runId' = $4))))
+		OR EXISTS (SELECT 1 FROM analyses an
+		JOIN analysis_spec_revisions r ON r.spec_id = an.spec_id AND r.revision = an.spec_revision
+		WHERE an.topic_id = $1 AND an.runner = $5 AND (an.running OR ($7 AND an.id = $3)) AND (
+			($2 <> '' AND an.spec_id = $2 AND an.spec_revision = $6)
+			OR ($3 <> '' AND an.id = $3)
+			OR ($4 <> '' AND r.record->'selection'->>'runId' = $4)))`,
+		reach.TopicID, reach.SpecID, reach.AnalysisID, reach.RunID, reach.Identity, int64(reach.Revision), reach.Finished).Scan(&reaches)
+	return reaches, fail("Reaches", err)
 }

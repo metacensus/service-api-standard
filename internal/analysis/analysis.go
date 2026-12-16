@@ -1,7 +1,8 @@
-// Package analysis serves the AnalysisRoutes go/service leaves unimplemented,
-// a spec's conversation with its agent, and holds UpdateAnalysisSpec to the
-// spec's session. go/service serves the rest of AnalysisRoutes; Mount puts
-// the two together. It goes once go/service serves the conversation itself
+// Package analysis serves the AnalysisRoutes go/service leaves unimplemented:
+// a spec's conversation with its agent, and CreateAnalysis, which starts the
+// Analysis's worker. It holds UpdateAnalysisSpec to the spec's session.
+// go/service serves the rest of AnalysisRoutes; Mount puts the two together.
+// It goes once go/service serves the conversation itself
 // (metacensus/library-api#325).
 package analysis
 
@@ -18,6 +19,7 @@ import (
 	"github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
@@ -36,12 +38,25 @@ type Config struct {
 	// Agent is told of each member's message once it is stored; nil tells
 	// none.
 	Agent Agent
-	// Logger records an agent that was not told; defaults to slog.Default.
+	// Logger records the failures the service does not answer; defaults to
+	// slog.Default.
 	Logger *slog.Logger
 	// Worker is the caller the service binds to every spec's session, the one
-	// ReplyAnalysisMessage admits; empty binds none. One identity serves every
-	// session, as one stats agent deployment does.
+	// ReplyAnalysisMessage admits, and to every Analysis it starts, the one
+	// UpdateAnalysis admits; empty binds none. One identity serves every
+	// session and Analysis, as one stats agent deployment does.
 	Worker string
+	// Runner starts each Analysis's worker; nil, or no Worker, starts none,
+	// and CreateAnalysis answers 503.
+	Runner Runner
+}
+
+type Runner interface {
+	// Runs reports whether an Analysis in sandbox has a worker to run it.
+	Runs(sandbox v1.AnalysisSandbox_Kind) bool
+	// Start starts the worker of record, stored Running and bound to
+	// Config.Worker.
+	Start(ctx context.Context, record *v1.Analysis) error
 }
 
 // Agent is the spec's agent session, which a member's message wakes.
@@ -170,6 +185,83 @@ func (r *Routes) ListAnalysisMessages(ctx context.Context, req *v1.AnalysisMessa
 	return &v1.AnalysisMessageList{Items: items}, nil
 }
 
+// CreateAnalysis is go/service's, but a sandbox no worker runs answers 503
+// before anything is stored, and a worker that does not start leaves the
+// Analysis Failed behind a 503 that carries no id.
+func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateRequest) (*v1.Analysis, error) {
+	caller, merr := r.member(ctx, req.GetTopicId())
+	if merr != nil {
+		return nil, merr
+	}
+	if req.GetSpecRevision() == 0 {
+		return nil, analysisInvalid("an analysis needs a spec revision")
+	}
+	if req.GetSandbox() != v1.AnalysisSandbox_Unspecified && !known(req.GetSandbox()) {
+		return nil, analysisInvalid("the sandbox is not one the contract names")
+	}
+	spec, err := r.cfg.Analyses.GetAnalysisSpec(ctx, req.GetTopicId(), req.GetAnalysisSpecId(), req.GetSpecRevision())
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if spec.GetConfirmation() == nil {
+		return nil, mapErr(store.Unconfirmed)
+	}
+	sandbox, want := spec.GetSandbox(), req.GetSandbox()
+	switch {
+	case want == v1.AnalysisSandbox_Unspecified && sandbox == v1.AnalysisSandbox_Unspecified:
+		return nil, &server.Error{Status: http.StatusConflict, Code: "sandbox_required", Message: "neither the request nor the revision names a sandbox"}
+	case want != v1.AnalysisSandbox_Unspecified && sandbox != v1.AnalysisSandbox_Unspecified && want != sandbox:
+		return nil, invalidContent("the sandbox differs from the revision's")
+	case sandbox == v1.AnalysisSandbox_Unspecified:
+		sandbox = want
+	}
+	if r.cfg.Worker == "" || r.cfg.Runner == nil || !r.cfg.Runner.Runs(sandbox) {
+		return nil, unavailable("no runner for analyses in this sandbox is configured")
+	}
+	record := &v1.Analysis{
+		Id:             store.NewID(store.AnalysisID),
+		Recorded:       timestamppb.New(r.cfg.Now()),
+		TopicId:        req.GetTopicId(),
+		AnalysisSpecId: req.GetAnalysisSpecId(),
+		SpecRevision:   req.GetSpecRevision(),
+		UserId:         caller,
+		Sandbox:        sandbox,
+		Status:         v1.Analysis_Running,
+	}
+	if err := r.cfg.Analyses.CreateAnalysis(ctx, record, r.cfg.Worker); err != nil {
+		return nil, mapErr(err)
+	}
+	if err := r.start(ctx, record); err != nil {
+		return nil, unavailable(unstarted)
+	}
+	return record, nil
+}
+
+func (r *Routes) start(ctx context.Context, record *v1.Analysis) error {
+	ctx = context.WithoutCancel(ctx)
+	startCtx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	err := r.cfg.Runner.Start(startCtx, record)
+	if err == nil {
+		return nil
+	}
+	failed := proto.Clone(record).(*v1.Analysis)
+	failed.Recorded = timestamppb.New(r.cfg.Now())
+	failed.Status = v1.Analysis_Failed
+	failed.Error = unstarted
+	attrs := []any{slog.String("event", "analysis_unstarted"), slog.String("analysis_id", record.GetId()), slog.String("error", err.Error())}
+	if perr := r.cfg.Analyses.UpdateAnalysis(ctx, r.cfg.Worker, failed); perr != nil {
+		attrs = append(attrs, slog.String("post_error", perr.Error()))
+	}
+	r.cfg.Logger.Error("the analysis's worker was not started", attrs...)
+	return err
+}
+
+const startTimeout = 5 * time.Second
+
+// unstarted is why an Analysis whose worker did not start failed.
+const unstarted = "the stats worker could not be started"
+
 // UpdateAnalysisSpec is go/service's, with the store's SandboxChanged
 // answered as the contract's 409.
 func (r *Routes) UpdateAnalysisSpec(ctx context.Context, req *v1.AnalysisSpecUpdateRequest) (*v1.AnalysisSpec, error) {
@@ -273,6 +365,14 @@ func messageInvalid(msg string) *server.Error {
 	return &server.Error{Status: http.StatusBadRequest, Code: "message_invalid", Message: msg}
 }
 
+func analysisInvalid(msg string) *server.Error {
+	return &server.Error{Status: http.StatusBadRequest, Code: "analysis_invalid", Message: msg}
+}
+
+func unavailable(msg string) *server.Error {
+	return &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: msg}
+}
+
 func invalidContent(msg string) *server.Error {
 	return &server.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_content", Message: msg}
 }
@@ -292,6 +392,8 @@ func mapErr(err error) *server.Error {
 		return e(http.StatusServiceUnavailable, "unavailable", "the backend is temporarily unavailable")
 	case store.StaleRevision:
 		return e(http.StatusConflict, "stale_revision", "the revision is not the record's latest")
+	case store.Unconfirmed:
+		return e(http.StatusConflict, "unconfirmed", "no member has confirmed the spec revision")
 	case store.NotRunner:
 		return e(http.StatusForbidden, "not_runner", "the caller is not the worker bound to the write")
 	case conversation.SandboxRequired:

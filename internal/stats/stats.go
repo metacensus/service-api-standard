@@ -1,6 +1,7 @@
-// Package stats wakes a spec's agent session in the stats workers, on
-// Temporal: each member's message signal-with-starts the session's workflow,
-// one per spec, whose type the spec's sandbox names.
+// Package stats starts the stats workers' workflows on Temporal: a spec's
+// agent session, which each member's message signal-with-starts, one per
+// spec, and an Analysis's run, which CreateAnalysis starts, one per Analysis.
+// The sandbox names each one's workflow type.
 package stats
 
 import (
@@ -18,23 +19,33 @@ import (
 // session reads it and anything it missed.
 const MessageSignal = "message"
 
-// Workflows is each sandbox's session workflow type.
-var Workflows = map[v1.AnalysisSandbox_Kind]string{
+// SessionWorkflows is each sandbox's session workflow type.
+var SessionWorkflows = map[v1.AnalysisSandbox_Kind]string{
 	v1.AnalysisSandbox_StatsPython: "ConverseSpecPython",
 	v1.AnalysisSandbox_StatsR:      "ConverseSpecR",
 }
 
-// WorkflowID is a spec's session workflow's id.
-func WorkflowID(specID string) string { return "analysis-session/" + specID }
+// AnalysisWorkflows is each sandbox's analysis workflow type; a sandbox it
+// lacks runs no Analysis.
+var AnalysisWorkflows = map[v1.AnalysisSandbox_Kind]string{
+	v1.AnalysisSandbox_StatsPython: "AnalyzeTopicPython",
+}
 
-// Starter is the client call Sessions makes.
+// SessionWorkflowID is a spec's session workflow's id.
+func SessionWorkflowID(specID string) string { return "analysis-session/" + specID }
+
+// AnalysisWorkflowID is an Analysis's workflow's id.
+func AnalysisWorkflowID(analysisID string) string { return "analysis/" + analysisID }
+
+// Starter is the client calls Workers makes.
 type Starter interface {
 	SignalWithStartWorkflow(ctx context.Context, workflowID, signalName string, signalArg any,
 		options client.StartWorkflowOptions, workflow any, workflowArgs ...any) (client.WorkflowRun, error)
+	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error)
 }
 
-// Sessions is analysis.Agent over Temporal.
-type Sessions struct {
+// Workers is analysis.Agent and analysis.Runner over Temporal.
+type Workers struct {
 	Starter   Starter
 	TaskQueue string
 	// close releases the client Dial made.
@@ -42,16 +53,16 @@ type Sessions struct {
 }
 
 // Close releases the client Dial made; a no-op otherwise.
-func (s *Sessions) Close() {
-	if s.close != nil {
-		s.close()
+func (w *Workers) Close() {
+	if w.close != nil {
+		w.close()
 	}
 }
 
-// Dial is Sessions over a lazy client of the namespace at address, in
-// plaintext: it connects on the first wake, so Temporal being down never
+// Dial is Workers over a lazy client of the namespace at address, in
+// plaintext: it connects on the first start, so Temporal being down never
 // stops the service starting.
-func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Sessions, error) {
+func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Workers, error) {
 	c, err := client.NewLazyClient(client.Options{
 		HostPort:  address,
 		Namespace: namespace,
@@ -60,22 +71,44 @@ func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Sessions,
 	if err != nil {
 		return nil, fmt.Errorf("stats: temporal client: %w", err)
 	}
-	return &Sessions{Starter: c, TaskQueue: taskQueue, close: c.Close}, nil
+	return &Workers{Starter: c, TaskQueue: taskQueue, close: c.Close}, nil
 }
 
 // Wake signal-with-starts the session of record's spec. The workflow's
 // input is the spec's AnalysisMessageListRequest, with after 0.
-func (s *Sessions) Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) error {
-	workflow, ok := Workflows[sandbox]
+func (w *Workers) Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) error {
+	workflow, ok := SessionWorkflows[sandbox]
 	if !ok {
 		return fmt.Errorf("stats: no session workflow for sandbox %s", sandbox)
 	}
+	id := SessionWorkflowID(record.GetAnalysisSpecId())
 	spec := &v1.AnalysisMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId()}
 	signal := &v1.AnalysisMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId(), After: record.GetSeq() - 1}
-	_, err := s.Starter.SignalWithStartWorkflow(ctx, WorkflowID(record.GetAnalysisSpecId()), MessageSignal, signal,
-		client.StartWorkflowOptions{ID: WorkflowID(record.GetAnalysisSpecId()), TaskQueue: s.TaskQueue}, workflow, spec)
+	_, err := w.Starter.SignalWithStartWorkflow(ctx, id, MessageSignal, signal,
+		client.StartWorkflowOptions{ID: id, TaskQueue: w.TaskQueue}, workflow, spec)
 	if err != nil {
-		return fmt.Errorf("stats: signal-with-start %s: %w", WorkflowID(record.GetAnalysisSpecId()), err)
+		return fmt.Errorf("stats: signal-with-start %s: %w", id, err)
+	}
+	return nil
+}
+
+func (w *Workers) Runs(sandbox v1.AnalysisSandbox_Kind) bool {
+	_, ok := AnalysisWorkflows[sandbox]
+	return ok
+}
+
+// Start starts record's workflow. Its input is the Analysis's
+// AnalysisGetRequest, which the worker reads it by.
+func (w *Workers) Start(ctx context.Context, record *v1.Analysis) error {
+	workflow, ok := AnalysisWorkflows[record.GetSandbox()]
+	if !ok {
+		return fmt.Errorf("stats: no analysis workflow for sandbox %s", record.GetSandbox())
+	}
+	id := AnalysisWorkflowID(record.GetId())
+	_, err := w.Starter.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: id, TaskQueue: w.TaskQueue}, workflow,
+		&v1.AnalysisGetRequest{TopicId: record.GetTopicId(), AnalysisId: record.GetId()})
+	if err != nil {
+		return fmt.Errorf("stats: start %s: %w", id, err)
 	}
 	return nil
 }
