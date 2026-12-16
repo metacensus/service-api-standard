@@ -1,6 +1,8 @@
 // Package analysis serves the AnalysisRoutes go/service leaves unimplemented:
 // a spec's conversation with its agent, and CreateAnalysis, which starts the
-// Analysis's worker. It holds UpdateAnalysisSpec to the spec's session.
+// Analysis's worker; its Reaper posts Failed an Analysis whose worker ends,
+// or never starts, without posting. It holds UpdateAnalysisSpec to the spec's
+// session.
 // go/service serves the rest of AnalysisRoutes; Mount puts the two together.
 // It goes once go/service serves the conversation itself
 // (metacensus/library-api#325).

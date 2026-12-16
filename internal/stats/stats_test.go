@@ -7,19 +7,25 @@ import (
 	"testing"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	enums "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/protobuf/proto"
 )
 
-// starter records the one call it takes.
-type starter struct {
+// fakeClient records the one call it takes, and answers a describe with
+// status.
+type fakeClient struct {
 	id, signal, workflow string
 	signalArg, input     any
 	options              client.StartWorkflowOptions
+	status               enums.WorkflowExecutionStatus
 	err                  error
 }
 
-func (s *starter) SignalWithStartWorkflow(_ context.Context, id, signal string, signalArg any, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
+func (s *fakeClient) SignalWithStartWorkflow(_ context.Context, id, signal string, signalArg any, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
 	s.id, s.signal, s.signalArg, s.options, s.workflow = id, signal, signalArg, options, workflow.(string)
 	if len(args) == 1 {
 		s.input = args[0]
@@ -27,12 +33,20 @@ func (s *starter) SignalWithStartWorkflow(_ context.Context, id, signal string, 
 	return nil, s.err
 }
 
-func (s *starter) ExecuteWorkflow(_ context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
+func (s *fakeClient) ExecuteWorkflow(_ context.Context, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
 	s.id, s.options, s.workflow = options.ID, options, workflow.(string)
 	if len(args) == 1 {
 		s.input = args[0]
 	}
 	return nil, s.err
+}
+
+func (s *fakeClient) DescribeWorkflowExecution(_ context.Context, id, _ string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
+	s.id = id
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: &workflow.WorkflowExecutionInfo{Status: s.status}}, nil
 }
 
 func TestWorkers_Wake(t *testing.T) {
@@ -52,8 +66,8 @@ func TestWorkers_Wake(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			st := &starter{err: tc.err}
-			err := (&Workers{Starter: st, TaskQueue: "stats"}).Wake(t.Context(), tc.sandbox, record)
+			st := &fakeClient{err: tc.err}
+			err := (&Workers{Client: st, TaskQueue: "stats"}).Wake(t.Context(), tc.sandbox, record)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Wake = %v, want error %v", err, tc.wantErr)
 			}
@@ -90,8 +104,8 @@ func TestWorkers_Start(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			st := &starter{err: tc.err}
-			w := &Workers{Starter: st, TaskQueue: "stats"}
+			st := &fakeClient{err: tc.err}
+			w := &Workers{Client: st, TaskQueue: "stats"}
 			if runs := w.Runs(tc.sandbox); runs != (tc.workflow != "") {
 				t.Errorf("Runs(%s) = %v, want %v", tc.sandbox, runs, tc.workflow != "")
 			}
@@ -107,6 +121,37 @@ func TestWorkers_Start(t *testing.T) {
 			}
 			if st.id != "analysis/analysis:1" || st.options.TaskQueue != "stats" || st.workflow != tc.workflow || !proto.Equal(st.input.(proto.Message), charter) {
 				t.Errorf("call = %+v %s %v, want analysis/analysis:1 on stats, %s, %v", st.options, st.workflow, st.input, tc.workflow, charter)
+			}
+		})
+	}
+}
+
+func TestWorkers_Gone(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  enums.WorkflowExecutionStatus
+		err     error
+		want    bool
+		wantErr bool
+	}{
+		{"success - running", enums.WORKFLOW_EXECUTION_STATUS_RUNNING, nil, false, false},
+		{"success - completed, as one whose lease is denied ends", enums.WORKFLOW_EXECUTION_STATUS_COMPLETED, nil, true, false},
+		{"success - failed, as one that loses its lease ends", enums.WORKFLOW_EXECUTION_STATUS_FAILED, nil, true, false},
+		{"success - terminated", enums.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil, true, false},
+		{"success - timed out", enums.WORKFLOW_EXECUTION_STATUS_TIMED_OUT, nil, true, false},
+		{"success - canceled", enums.WORKFLOW_EXECUTION_STATUS_CANCELED, nil, true, false},
+		{"success - never started, as the process died before the start or the start failed", 0, serviceerror.NewNotFound("workflow not found"), true, false},
+		{"error - Temporal unreachable", 0, serviceerror.NewUnavailable("unavailable"), false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeClient{status: tc.status, err: tc.err}
+			gone, err := (&Workers{Client: c}).Gone(t.Context(), "analysis:1")
+			if gone != tc.want || (err != nil) != tc.wantErr {
+				t.Errorf("Gone = %v, %v, want %v and error %v", gone, err, tc.want, tc.wantErr)
+			}
+			if c.id != "analysis/analysis:1" {
+				t.Errorf("described %q, want analysis/analysis:1", c.id)
 			}
 		})
 	}
