@@ -98,6 +98,7 @@ func (w *Workers) Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, rec
 	return nil
 }
 
+// Runs reports whether the workers have an analysis workflow for sandbox.
 func (w *Workers) Runs(sandbox v1.AnalysisSandbox_Kind) bool {
 	_, ok := AnalysisWorkflows[sandbox]
 	return ok
