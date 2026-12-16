@@ -54,10 +54,12 @@ type Reviewer interface {
 // is Identity reaches, while Running, itself, its spec at its spec_revision,
 // and the run that revision reads.
 //
-// One identity holds both bindings, so a session's worker also reads any
-// revision of its spec, and posts UpdateAnalysis on each Running Analysis
-// started under that identity. An Analysis it runs is also reached, with
-// Finished, once it has left Running, so go/service answers it finished.
+// One identity holds both bindings, so once a spec's session has opened, the
+// runner of its Analysis also reaches the spec at any revision, its other
+// analyses and the runs any revision reads; and a session's worker posts
+// UpdateAnalysis on each Running Analysis started under that identity. An
+// Analysis it runs is also reached, with Finished, once it has left Running,
+// so go/service answers it finished.
 type Reach struct {
 	Identity, TopicID         string
 	SpecID, AnalysisID, RunID string
