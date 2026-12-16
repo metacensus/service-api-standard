@@ -3,8 +3,7 @@
 // is stored, and CreateAnalysis, which starts the Analysis's worker. Its
 // Reaper posts Failed an Analysis whose worker ends, or never starts, without
 // posting. go/service serves the rest of AnalysisRoutes; Mount puts the two
-// together. The package goes once go/service serves the conversation with a
-// spec's agent and CreateAnalysis.
+// together. The package goes once go/service serves both.
 package analysis
 
 import (
@@ -49,7 +48,7 @@ type Config struct {
 	Runner Runner
 }
 
-// Runner starts the worker of an Analysis.
+// Runner starts Analyses on the workers that run their sandbox.
 type Runner interface {
 	// Runs reports whether an Analysis in sandbox has a worker to run it.
 	Runs(sandbox v1.AnalysisSandbox_Kind) bool
