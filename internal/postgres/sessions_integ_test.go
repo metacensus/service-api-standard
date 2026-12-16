@@ -70,6 +70,8 @@ func TestSessions_ConcurrentRefreshWinsOnce(t *testing.T) {
 	for err := range results {
 		if err == nil {
 			won++
+		} else if err.Error() != "auth: refresh token not found" {
+			t.Errorf("a losing refresh = %v, want the refusal %q", err, "auth: refresh token not found")
 		}
 	}
 	if won != 1 {

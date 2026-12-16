@@ -46,8 +46,13 @@ func NewSessions(pool *pgxpool.Pool, cfg SessionsConfig) *Sessions {
 	return &Sessions{pool: pool, now: cfg.Now, accessTTL: cfg.AccessTTL, refreshTTL: cfg.RefreshTTL}
 }
 
-// Issue opens a lineage and mints its first pair, deleting every expired row
-// in the same transaction: the table's only cleanup.
+// pruneBatch bounds the expired rows one Issue deletes.
+const pruneBatch = 100
+
+// Issue opens a lineage and mints its first pair, deleting up to pruneBatch
+// expired rows in the same transaction: the table's only cleanup. SKIP LOCKED
+// keeps a login from waiting on, or deadlocking with, a Revoke or Refresh
+// holding the same rows; what it skips the next Issue takes.
 func (s *Sessions) Issue(ctx context.Context, callerID string) (auth.Tokens, error) {
 	const op = "Issue"
 	if callerID == "" {
@@ -59,7 +64,8 @@ func (s *Sessions) Issue(ctx context.Context, callerID string) (auth.Tokens, err
 	}
 	var t auth.Tokens
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM session_tokens WHERE expires_at <= $1`, s.now()); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM session_tokens WHERE hash IN
+			(SELECT hash FROM session_tokens WHERE expires_at <= $1 LIMIT $2 FOR UPDATE SKIP LOCKED)`, s.now(), pruneBatch); err != nil {
 			return err
 		}
 		t, err = s.mint(ctx, tx, callerID, session)
