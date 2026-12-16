@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -92,15 +93,12 @@ func run(logger *slog.Logger) int {
 		agent, runner = workers, workers
 		if cfg.AnalysisWorker != "" {
 			reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Worker: cfg.AnalysisWorker, Now: svc.Now, Logger: logger}
-			reaped := make(chan struct{})
-			go func() {
-				defer close(reaped)
-				reaper.Run(ctx)
-			}()
+			var reaping sync.WaitGroup
+			reaping.Go(func() { reaper.Run(ctx) })
 			// The reaper stops before the client and the pool close, however the server ends.
 			defer func() {
 				stop()
-				<-reaped
+				reaping.Wait()
 			}()
 		}
 	}

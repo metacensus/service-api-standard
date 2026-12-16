@@ -156,9 +156,7 @@ func (a *Analyses) ListAnalyses(ctx context.Context, topicID string) ([]*v1.Anal
 		`SELECT record FROM analyses WHERE topic_id = $1 ORDER BY seq`, topicID)
 }
 
-// ListRunningAnalyses returns, across topics, at most limit Analyses still
-// Running whose record was recorded before cutoff, with ids after afterID, in
-// id order.
+// ListRunningAnalyses is as analysis.RunningAnalyses declares it.
 func (a *Analyses) ListRunningAnalyses(ctx context.Context, cutoff time.Time, afterID string, limit int) ([]*v1.Analysis, error) {
 	return many(ctx, a.pool, "ListRunningAnalyses", func() *v1.Analysis { return &v1.Analysis{} },
 		`SELECT record FROM analyses WHERE running AND (record->>'recorded')::timestamptz < $1 AND id > $2 ORDER BY id LIMIT $3`,

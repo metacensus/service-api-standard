@@ -1,9 +1,7 @@
 // Package stats starts the stats workers' workflows on Temporal: a spec's
 // agent session, which each member's message signal-with-starts, one per
 // spec, and an Analysis's run, which CreateAnalysis starts, one per Analysis.
-// The sandbox names each one's workflow type. It also reports whether an
-// Analysis's workflow is gone, for the reaper that fails an Analysis left
-// Running.
+// The sandbox names each one's workflow type.
 package stats
 
 import (

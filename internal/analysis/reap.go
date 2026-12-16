@@ -11,20 +11,19 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// ReapGrace is how long an Analysis stays Running before the reaper asks
+// reapGrace is how long an Analysis stays Running before the reaper asks
 // after its workflow: long enough for CreateAnalysis to start it.
-const ReapGrace = 5 * time.Minute
+const reapGrace = 5 * time.Minute
 
-// ReapInterval is how often the reaper looks.
-const ReapInterval = time.Minute
+const reapInterval = time.Minute
 
-// reapPage bounds the Analyses one list returns.
 const reapPage = 100
 
-// ended is why an Analysis whose workflow ended without posting failed.
+// describeTimeout bounds one ask after a workflow.
+const describeTimeout = 10 * time.Second
+
 const ended = "the stats worker ended without a result"
 
-// RunningAnalyses is what the reaper reads and writes.
 type RunningAnalyses interface {
 	// ListRunningAnalyses returns, across topics, at most limit Analyses
 	// still Running whose record was recorded before cutoff, with ids after
@@ -33,14 +32,13 @@ type RunningAnalyses interface {
 	UpdateAnalysis(ctx context.Context, callerID string, record *v1.Analysis) error
 }
 
-// Workflows reports on each Analysis's workflow.
 type Workflows interface {
 	// Gone reports whether the Analysis's workflow has ended, or never
 	// started.
 	Gone(ctx context.Context, analysisID string) (bool, error)
 }
 
-// Reaper posts Failed, as Worker, each Analysis still Running past ReapGrace
+// Reaper posts Failed, as Worker, each Analysis still Running past reapGrace
 // whose workflow is gone, so its worker's reach ends with it.
 type Reaper struct {
 	Analyses  RunningAnalyses
@@ -50,12 +48,11 @@ type Reaper struct {
 	Logger    *slog.Logger
 }
 
-// Run reaps at once, then every ReapInterval, until ctx ends.
 func (r *Reaper) Run(ctx context.Context) {
-	ticker := time.NewTicker(ReapInterval)
+	ticker := time.NewTicker(reapInterval)
 	defer ticker.Stop()
 	for {
-		r.Reap(ctx)
+		r.reap(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -64,10 +61,10 @@ func (r *Reaper) Run(ctx context.Context) {
 	}
 }
 
-// Reap fails each Analysis Running past ReapGrace whose workflow is gone. A
-// failure is logged, and the next Reap tries again.
-func (r *Reaper) Reap(ctx context.Context) {
-	cutoff := r.Now().Add(-ReapGrace)
+// reap fails each Analysis Running past reapGrace whose workflow is gone. A
+// failure is logged, and the next reap tries again.
+func (r *Reaper) reap(ctx context.Context) {
+	cutoff := r.Now().Add(-reapGrace)
 	after := ""
 	for {
 		page, err := r.Analyses.ListRunningAnalyses(ctx, cutoff, after, reapPage)
@@ -76,7 +73,7 @@ func (r *Reaper) Reap(ctx context.Context) {
 			return
 		}
 		for _, a := range page {
-			r.reap(ctx, a)
+			r.reapOne(ctx, a)
 		}
 		if len(page) < reapPage {
 			return
@@ -85,8 +82,10 @@ func (r *Reaper) Reap(ctx context.Context) {
 	}
 }
 
-func (r *Reaper) reap(ctx context.Context, record *v1.Analysis) {
-	gone, err := r.Workflows.Gone(ctx, record.GetId())
+func (r *Reaper) reapOne(ctx context.Context, record *v1.Analysis) {
+	describeCtx, cancel := context.WithTimeout(ctx, describeTimeout)
+	gone, err := r.Workflows.Gone(describeCtx, record.GetId())
+	cancel()
 	if err != nil {
 		r.Logger.Warn("the analysis's workflow was not described", slog.String("event", "analysis_reap_undescribed"),
 			slog.String("analysis_id", record.GetId()), slog.String("error", err.Error()))

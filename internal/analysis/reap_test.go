@@ -23,13 +23,16 @@ var errUnavailable = errors.New("unavailable")
 // running holds Running Analyses as Postgres does, and the posts made to them.
 type running struct {
 	records []*v1.Analysis
-	// postErr answers every post.
+	listErr error
 	postErr error
 	posts   []*v1.Analysis
 	callers []string
 }
 
 func (r *running) ListRunningAnalyses(_ context.Context, cutoff time.Time, afterID string, limit int) ([]*v1.Analysis, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
 	var out []*v1.Analysis
 	for _, a := range r.records {
 		if a.GetRecorded().AsTime().Before(cutoff) && a.GetId() > afterID {
@@ -60,7 +63,7 @@ func (w *workflows) Gone(_ context.Context, analysisID string) (bool, error) {
 	return w.gone, w.err
 }
 
-func TestReaper_Reap(t *testing.T) {
+func TestReaper_reap(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name string
@@ -68,23 +71,25 @@ func TestReaper_Reap(t *testing.T) {
 		n          int
 		age        time.Duration
 		gone       bool
+		list       error
 		describe   error
 		post       error
 		wantAsked  int
 		wantPosted int
 		wantEvent  string
 	}{
-		{"success - a gone workflow's Analysis is posted Failed", 1, ReapGrace + time.Second, true, nil, nil, 1, 1, "analysis_reaped"},
-		{"success - every page is read", reapPage + 1, time.Hour, true, nil, nil, reapPage + 1, reapPage + 1, "analysis_reaped"},
-		{"success - a running workflow's Analysis is left Running", 1, time.Hour, false, nil, nil, 1, 0, ""},
-		{"success - an Analysis within the grace is not asked after", 1, ReapGrace - time.Second, true, nil, nil, 0, 0, ""},
-		{"success - the worker posted first", 1, time.Hour, true, nil, store.Finished, 1, 0, ""},
-		{"error - the workflow is not described", 1, time.Hour, false, errUnavailable, nil, 1, 0, "analysis_reap_undescribed"},
-		{"error - the post fails", 1, time.Hour, true, nil, errUnavailable, 1, 0, "analysis_reap_unposted"},
+		{"success - a gone workflow's Analysis is posted Failed", 1, reapGrace + time.Second, true, nil, nil, nil, 1, 1, "analysis_reaped"},
+		{"success - every page is read", reapPage + 1, time.Hour, true, nil, nil, nil, reapPage + 1, reapPage + 1, "analysis_reaped"},
+		{"success - a running workflow's Analysis is left Running", 1, time.Hour, false, nil, nil, nil, 1, 0, ""},
+		{"success - an Analysis within the grace is not asked after", 1, reapGrace - time.Second, true, nil, nil, nil, 0, 0, ""},
+		{"success - the worker posted first", 1, time.Hour, true, nil, nil, store.Finished, 1, 0, ""},
+		{"error - the running Analyses are not listed", 1, time.Hour, true, errUnavailable, nil, nil, 0, 0, "analysis_reap_unlisted"},
+		{"error - the workflow is not described", 1, time.Hour, false, nil, errUnavailable, nil, 1, 0, "analysis_reap_undescribed"},
+		{"error - the post fails", 1, time.Hour, true, nil, nil, errUnavailable, 1, 0, "analysis_reap_unposted"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			as := &running{postErr: tc.post}
+			as := &running{listErr: tc.list, postErr: tc.post}
 			for i := range tc.n {
 				as.records = append(as.records, &v1.Analysis{Id: fmt.Sprintf("analysis:%03d", i), TopicId: "topc:1", AnalysisSpecId: "analysisspec:1",
 					Recorded: timestamppb.New(now.Add(-tc.age)), Status: v1.Analysis_Running})
@@ -92,7 +97,7 @@ func TestReaper_Reap(t *testing.T) {
 			wf := &workflows{gone: tc.gone, err: tc.describe}
 			var logs bytes.Buffer
 			r := &Reaper{Analyses: as, Workflows: wf, Worker: reapWorker, Now: func() time.Time { return now }, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
-			r.Reap(t.Context())
+			r.reap(t.Context())
 			if len(wf.asked) != tc.wantAsked || len(as.posts) != tc.wantPosted {
 				t.Fatalf("asked %d, posted %d, want %d and %d", len(wf.asked), len(as.posts), tc.wantAsked, tc.wantPosted)
 			}
@@ -102,8 +107,9 @@ func TestReaper_Reap(t *testing.T) {
 					t.Errorf("post %d = %v by %s, want %s Failed now, by the worker", i, p, as.callers[i], as.records[i].GetId())
 				}
 			}
-			if got := strings.Count(logs.String(), `"event":"`+tc.wantEvent+`"`); tc.wantEvent != "" && got != tc.wantAsked {
-				t.Errorf("%d %s events, want %d; logs:\n%s", got, tc.wantEvent, tc.wantAsked, logs.String())
+			// One event for each Analysis asked after, or one for the list.
+			if got, want := strings.Count(logs.String(), `"event":"`+tc.wantEvent+`"`), max(tc.wantAsked, 1); tc.wantEvent != "" && got != want {
+				t.Errorf("%d %s events, want %d; logs:\n%s", got, tc.wantEvent, want, logs.String())
 			}
 			if tc.wantEvent == "" && logs.Len() != 0 {
 				t.Errorf("logged %s, want nothing", logs.String())
@@ -112,7 +118,6 @@ func TestReaper_Reap(t *testing.T) {
 	}
 }
 
-// Run reaps at once, and returns when its context ends.
 func TestReaper_Run(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	wf := &workflows{}

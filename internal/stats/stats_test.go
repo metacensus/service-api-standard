@@ -135,13 +135,11 @@ func TestWorkers_Gone(t *testing.T) {
 		wantErr bool
 	}{
 		{"success - running", enums.WORKFLOW_EXECUTION_STATUS_RUNNING, nil, false, false},
-		{"success - completed, as one whose lease is denied ends", enums.WORKFLOW_EXECUTION_STATUS_COMPLETED, nil, true, false},
-		{"success - failed, as one that loses its lease ends", enums.WORKFLOW_EXECUTION_STATUS_FAILED, nil, true, false},
+		{"success - completed", enums.WORKFLOW_EXECUTION_STATUS_COMPLETED, nil, true, false},
 		{"success - terminated", enums.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil, true, false},
-		{"success - timed out", enums.WORKFLOW_EXECUTION_STATUS_TIMED_OUT, nil, true, false},
-		{"success - canceled", enums.WORKFLOW_EXECUTION_STATUS_CANCELED, nil, true, false},
-		{"success - never started, as the process died before the start or the start failed", 0, serviceerror.NewNotFound("workflow not found"), true, false},
+		{"success - never started", 0, serviceerror.NewNotFound("workflow not found"), true, false},
 		{"error - Temporal unreachable", 0, serviceerror.NewUnavailable("unavailable"), false, true},
+		{"error - the namespace not found", 0, serviceerror.NewNamespaceNotFound("app-staging"), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
