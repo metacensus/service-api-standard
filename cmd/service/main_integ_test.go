@@ -1,0 +1,485 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	contract "github.com/metacensus/library-api/go/contract"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/server/routes"
+	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"github.com/metacensus/service-api-standard/internal/config"
+	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+	"github.com/metacensus/service-api-standard/internal/server"
+	"github.com/metacensus/service-api-standard/internal/signtest"
+	"github.com/metacensus/service-api-standard/internal/worker"
+)
+
+const (
+	rpID   = "wiring.invalid"
+	origin = "https://" + rpID
+)
+
+// efetch is the NCBI record for work.
+const efetch = `<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>30348537</PMID><Article><ArticleTitle>DPYD genotyping</ArticleTitle><ELocationID EIdType="doi" ValidYN="Y">10.1200/jco.2018.79.5780</ELocationID></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>`
+
+var (
+	workDOI  = &v1.Identifier{Scheme: v1.Identifier_Doi, Value: "10.1200/jco.2018.79.5780"}
+	workPMID = &v1.Identifier{Scheme: v1.Identifier_Pmid, Value: "30348537"}
+)
+
+// holds reports whether p lists id among its identifiers.
+func holds(p *v1.Publication, id *v1.Identifier) bool {
+	return slices.ContainsFunc(p.GetIdentifiers(), func(have *v1.Identifier) bool { return proto.Equal(have, id) })
+}
+
+func TestServiceConfig(t *testing.T) {
+	var mu sync.Mutex
+	var ncbi []url.Values
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		mu.Lock()
+		ncbi = append(ncbi, q)
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "efetch.fcgi"):
+			_, _ = io.WriteString(w, efetch)
+		case strings.Contains(q.Get("term"), workDOI.GetValue()):
+			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
+		default:
+			_, _ = io.WriteString(w, `{"esearchresult":{"idlist":[]}}`)
+		}
+	}))
+	t.Cleanup(fake.Close)
+	var doiPaths []string
+	doiFake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		doiPaths = append(doiPaths, r.URL.Path)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(doiFake.Close)
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
+	cfg.BcryptCost = bcrypt.MinCost
+	ts := httptest.NewServer(server.New(0, api(cfg, "", "", nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{
+		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+	}, http.StatusOK, &session)
+	token := session.GetToken()
+
+	queries := func() []url.Values {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]url.Values(nil), ncbi...)
+	}
+
+	t.Run("error - a publication no provider knows is not found", func(t *testing.T) {
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: &v1.Identifier{Scheme: v1.Identifier_Doi, Value: "10.1000/unknown"}}, http.StatusNotFound, nil)
+		got := queries()
+		if len(got) != 1 || got[0].Get("api_key") != "test-key" || got[0].Get("term") != `"10.1000/unknown"[doi]` {
+			t.Errorf("NCBI queries = %v, want one DOI search carrying the key", got)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(doiPaths) != 1 || doiPaths[0] != "/10.1000/unknown" {
+			t.Errorf("doi.org requests = %v, want the one DOI PubMed missed", doiPaths)
+		}
+	})
+
+	t.Run("success - an unsigned write carries no signature", func(t *testing.T) {
+		var created v1.Publication
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &created)
+		if created.GetId() == "" || !holds(&created, workPMID) {
+			t.Fatalf("created = %v, want the resolved work with an id", &created)
+		}
+		var got v1.Publication
+		call(t, ts, "/publication/"+created.GetId(), token, nil, http.StatusOK, &got)
+		if !holds(&got, workDOI) {
+			t.Errorf("stored identifiers = %v, want %v among them", got.GetIdentifiers(), workDOI)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(doiPaths) != 1 {
+			t.Errorf("doi.org requests = %v, want none beyond the earlier miss: PubMed holds this work", doiPaths)
+		}
+	})
+
+	t.Run("success - a PDF uploaded to a version reads back, with its name and uploader kept on a repeat", func(t *testing.T) {
+		var pub v1.Publication
+		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
+		var version v1.PublicationVersion
+		call(t, ts, "/publication/"+pub.GetId()+"/version", token,
+			&v1.PublicationVersionCreateRequest{PublicationId: pub.GetId(), Stage: v1.PublicationVersion_AcceptedManuscript}, http.StatusOK, &version)
+
+		pdf := []byte("%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n")
+		sum := sha256.Sum256(pdf)
+		content := &v1.PublicationFile{PublicationVersionId: version.GetId(), Sha256: hex.EncodeToString(sum[:]), Name: wrapperspb.String("Smith 2021 accepted.pdf")}
+		var file v1.PublicationFileSigned
+		upload := func(who *signtest.Participant, tok string, c *v1.PublicationFile, out *v1.PublicationFileSigned) {
+			t.Helper()
+			interp, sig := who.Sign(c)
+			call(t, ts, "/publication-version/"+version.GetId()+"/file", tok, &v1.PublicationFileCreateRequest{
+				PublicationVersionId: version.GetId(), Content: c, Interpretation: interp, UserSignature: sig, Bytes: pdf,
+			}, http.StatusOK, out)
+		}
+		upload(me, token, content, &file)
+		var self v1.UserSigned
+		call(t, ts, "/self", token, nil, http.StatusOK, &self)
+		if file.GetAuthorId() == "" || file.GetAuthorId() != self.GetId() {
+			t.Errorf("authorId = %q, want the caller %q", file.GetAuthorId(), self.GetId())
+		}
+		if file.GetContent().GetName().GetValue() != "Smith 2021 accepted.pdf" {
+			t.Errorf("content.name = %v, want the uploader's", file.GetContent().GetName())
+		}
+
+		other := signtest.New(t, rpID, origin)
+		bob := &v1.User{Name: "Bob", Email: "bob@wiring.invalid", Country: "GB"}
+		bobInterp, bobSig := other.Sign(bob)
+		var bobSession v1.Session
+		call(t, ts, "/signup", "", &v1.SignUpRequest{
+			Content: bob, Password: "correct horse battery staple", Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
+		}, http.StatusOK, &bobSession)
+		var again v1.PublicationFileSigned
+		upload(other, bobSession.GetToken(), &v1.PublicationFile{
+			PublicationVersionId: version.GetId(), Sha256: content.GetSha256(), Name: wrapperspb.String("bobs copy.pdf"),
+		}, &again)
+		if !proto.Equal(&again, &file) {
+			t.Errorf("a second user's repeat upload answered %v, want the first file %v: first name and uploader kept", &again, &file)
+		}
+
+		req, err := http.NewRequest(http.MethodGet, ts.URL+routes.Prefix+"/publication/"+pub.GetId()+"/file/"+file.GetId(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) || resp.Header.Get("Content-Type") != "application/pdf" {
+			t.Errorf("GET file = %d %q (%s), want the PDF back", resp.StatusCode, got, resp.Header.Get("Content-Type"))
+		}
+	})
+
+	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
+	create := func(interp *v1.Interpretation, sig *v1.Signature) *v1.TopicCreateRequest {
+		return &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}
+	}
+
+	t.Run("success - a signed write has its signature verified", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &v1.TopicSigned{})
+	})
+
+	t.Run("success - a protocol created on a topic reads back", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		path := "/topic/" + url.PathEscape(held.GetId()) + "/protocol"
+		var created, got v1.Protocol
+		call(t, ts, path, token, &v1.ProtocolCreateRequest{TopicId: held.GetId(), Sections: []*v1.ProtocolSection{{
+			Title:    "Study",
+			Elements: []*v1.ProtocolElement{{Type: v1.ProtocolElement_Text, Name: "first_author", Label: "First author"}},
+		}}}, http.StatusOK, &created)
+		call(t, ts, path, token, nil, http.StatusOK, &got)
+		if !proto.Equal(&got, &created) {
+			t.Errorf("read back %v, want the created %v", &got, &created)
+		}
+	})
+
+	t.Run("success - an analysis spec created on a topic reads back, and an analysis waits for its runner", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		topicPath := "/topic/" + url.PathEscape(held.GetId())
+		in := func(field string) *v1.AnalysisFilter {
+			return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+		}
+		var created, got v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &created)
+		specPath := topicPath + "/analysis-spec/" + url.PathEscape(created.GetId())
+		call(t, ts, specPath, token, nil, http.StatusOK, &got)
+		if !proto.Equal(&got, &created) {
+			t.Errorf("read back %v, want the created %v", &got, &created)
+		}
+		var confirmation v1.AnalysisConfirmation
+		call(t, ts, specPath+"/confirmation", token, &v1.AnalysisConfirmationSetRequest{
+			TopicId: held.GetId(), AnalysisSpecId: created.GetId(), Revision: 1,
+		}, http.StatusOK, &confirmation)
+		call(t, ts, specPath, token, nil, http.StatusOK, &got)
+		if !proto.Equal(got.GetConfirmation(), &confirmation) {
+			t.Errorf("read back confirmation %v, want %v", got.GetConfirmation(), &confirmation)
+		}
+		call(t, ts, topicPath+"/analysis", token, &v1.AnalysisCreateRequest{
+			TopicId: held.GetId(), AnalysisSpecId: created.GetId(), SpecRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython,
+		}, http.StatusServiceUnavailable, nil)
+	})
+
+	t.Run("success - a member's message is stored and listed with no worker deployed", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		topicPath := "/topic/" + url.PathEscape(held.GetId())
+		in := func(field string) *v1.AnalysisFilter {
+			return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+		}
+		spec := func(sandbox v1.AnalysisSandbox_Kind) string {
+			var created v1.AnalysisSpec
+			call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: sandbox, Selection: &v1.AnalysisSelection{
+				Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+			}}, http.StatusOK, &created)
+			return created.GetId()
+		}
+		specID := spec(v1.AnalysisSandbox_StatsPython)
+		specPath := topicPath + "/analysis-spec/" + url.PathEscape(specID)
+
+		var sent v1.AnalysisMessage
+		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "why these studies?"}, http.StatusOK, &sent)
+		var self v1.UserSigned
+		call(t, ts, "/self", token, nil, http.StatusOK, &self)
+		if sent.GetSeq() != 1 || sent.GetRole() != v1.AnalysisMessage_Member || sent.GetUserId() != self.GetId() {
+			t.Errorf("sent = %v, want seq 1 from the member %s", &sent, self.GetId())
+		}
+		var listed v1.AnalysisMessageList
+		call(t, ts, specPath+"/message", token, nil, http.StatusOK, &listed)
+		if len(listed.GetItems()) != 1 || !proto.Equal(listed.GetItems()[0], &sent) {
+			t.Errorf("listed = %v, want the sent message alone", &listed)
+		}
+		call(t, ts, specPath+"/message?after=1", token, nil, http.StatusOK, &listed)
+		if len(listed.GetItems()) != 0 {
+			t.Errorf("listed after 1 = %v, want none", &listed)
+		}
+
+		call(t, ts, specPath+"/message", "", nil, http.StatusUnauthorized, nil)
+		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "posing as the agent"}, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: " "}, http.StatusBadRequest, nil)
+		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: specID, ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsR, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusConflict, nil)
+
+		bare := spec(v1.AnalysisSandbox_Unspecified)
+		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(bare)+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: bare, Text: "hello"}, http.StatusConflict, nil)
+	})
+
+	t.Run("success - a review route is served behind a session", func(t *testing.T) {
+		call(t, ts, "/methodology", "", nil, http.StatusUnauthorized, nil)
+		call(t, ts, "/methodology", token, nil, http.StatusOK, &v1.MethodologyList{})
+	})
+
+	t.Run("error - a forged signature is refused", func(t *testing.T) {
+		forger := signtest.New(t, rpID, origin)
+		interp, sig := forger.Sign(topic)
+		sig.KeyId = me.KeyID
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusBadRequest, nil)
+	})
+
+	t.Run("error - a missing signature is refused", func(t *testing.T) {
+		call(t, ts, "/topic", token, create(signing.Interpretation(topic), nil), http.StatusBadRequest, nil)
+	})
+}
+
+// reviewer authenticates workerToken as the stats agent and refuses the rest.
+type reviewer struct{}
+
+func (reviewer) Review(_ context.Context, token string) (string, error) {
+	if token == workerToken {
+		return statsAgent, nil
+	}
+	return "", worker.ErrRefused
+}
+
+const (
+	statsAgent = "system:serviceaccount:staging:stats-agent"
+	audience   = "service-api-standard"
+)
+
+// workerToken carries the claims of the worker's projected token, unsigned:
+// reviewer stands in for the signature's check.
+var workerToken = func() string {
+	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": statsAgent, "exp": time.Now().Add(time.Hour).Unix()})
+	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
+}()
+
+// runner runs every sandbox, and records each Analysis it starts.
+type runner struct{ started []string }
+
+func (*runner) Runs(v1.AnalysisSandbox_Kind) bool { return true }
+
+func (r *runner) Start(_ context.Context, a *v1.Analysis) error {
+	r.started = append(r.started, a.GetId())
+	return nil
+}
+
+// The worker bound to every spec's session reads the conversation and
+// replies; bound to an Analysis, it reads what that Analysis runs on until it
+// posts; and it reaches nothing its bindings do not name.
+func TestWorkerAdmission(t *testing.T) {
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	cfg.BcryptCost = bcrypt.MinCost
+	rn := &runner{}
+	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, audience, reviewer{}, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@worker.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{
+		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+	}, http.StatusOK, &session)
+	token := session.GetToken()
+	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
+	interp, sig = me.Sign(topic)
+	var held v1.TopicSigned
+	call(t, ts, "/topic", token, &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}, http.StatusOK, &held)
+	topicPath := "/topic/" + url.PathEscape(held.GetId())
+	in := func(field string) *v1.AnalysisFilter {
+		return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+	}
+	var spec v1.AnalysisSpec
+	call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+		Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+	}}, http.StatusOK, &spec)
+	specPath := topicPath + "/analysis-spec/" + url.PathEscape(spec.GetId())
+	call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "why?"}, http.StatusOK, nil)
+
+	t.Run("success - the worker reads the conversation and the spec", func(t *testing.T) {
+		var listed v1.AnalysisMessageList
+		call(t, ts, specPath+"/message", workerToken, nil, http.StatusOK, &listed)
+		if len(listed.GetItems()) != 1 {
+			t.Errorf("listed = %v, want the member's message", &listed)
+		}
+		call(t, ts, specPath, workerToken, nil, http.StatusOK, &v1.AnalysisSpec{})
+	})
+
+	t.Run("success - the worker's reply is the agent's", func(t *testing.T) {
+		var reply v1.AnalysisMessage
+		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
+		if reply.GetSeq() != 2 || reply.GetRole() != v1.AnalysisMessage_Agent || reply.GetUserId() != "" {
+			t.Errorf("reply = %v, want seq 2 from the agent, naming no user", &reply)
+		}
+	})
+
+	t.Run("success - the worker bound to an Analysis reads what it runs on, until it posts", func(t *testing.T) {
+		var bound v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &bound)
+		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		var started v1.Analysis
+		call(t, ts, topicPath+"/analysis", token, &v1.AnalysisCreateRequest{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), SpecRevision: 1}, http.StatusOK, &started)
+		if started.GetStatus() != v1.Analysis_Running || len(rn.started) != 1 || rn.started[0] != started.GetId() {
+			t.Fatalf("created %v, started %v, want it Running and started", &started, rn.started)
+		}
+		analysisPath := topicPath + "/analysis/" + url.PathEscape(started.GetId())
+		boundPath := topicPath + "/analysis-spec/" + url.PathEscape(bound.GetId())
+		call(t, ts, analysisPath, workerToken, nil, http.StatusOK, &v1.Analysis{})
+		call(t, ts, boundPath+"?revision=1", workerToken, nil, http.StatusOK, &v1.AnalysisSpec{})
+		call(t, ts, boundPath, workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, boundPath+"/message", workerToken, nil, http.StatusForbidden, nil)
+		post := &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: started.GetId(), Status: v1.Analysis_Failed, Error: "no studies"}
+		call(t, ts, analysisPath, workerToken, post, http.StatusOK, nil)
+		call(t, ts, analysisPath, workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, boundPath+"?revision=1", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, analysisPath, workerToken, post, http.StatusConflict, nil)
+	})
+
+	t.Run("error - the worker outside its binding", func(t *testing.T) {
+		var closed v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
+			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+		}}, http.StatusOK, &closed)
+		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(closed.GetId())+"/message", workerToken, nil, http.StatusForbidden, nil)
+		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), Revision: 1}); err != nil {
+			t.Fatal(err)
+		}
+		unopened := store.NewID(store.AnalysisID)
+		if err := cfg.Analyses.CreateAnalysis(t.Context(), &v1.Analysis{Id: unopened, TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), SpecRevision: 1, Status: v1.Analysis_Running}, "system:serviceaccount:staging:other"); err != nil {
+			t.Fatal(err)
+		}
+		call(t, ts, topicPath+"/analysis/"+url.PathEscape(unopened), workerToken, &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: unopened}, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/run/"+url.PathEscape(store.NewID(store.RunID))+"/result", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/analysis-spec", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, topicPath+"/run", workerToken, nil, http.StatusForbidden, nil)
+		call(t, ts, "/self", workerToken, nil, http.StatusUnauthorized, nil)
+	})
+
+	t.Run("error - a token the review refuses", func(t *testing.T) {
+		call(t, ts, specPath+"/message", strings.TrimSuffix(workerToken, ".s")+".forged", nil, http.StatusUnauthorized, nil)
+	})
+
+	t.Run("error - a member's reply", func(t *testing.T) {
+		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "posing"}, http.StatusForbidden, nil)
+	})
+}
+
+// call is a GET when in is nil.
+func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Message, status int, out proto.Message) {
+	t.Helper()
+	method, body := http.MethodGet, []byte(nil)
+	if in != nil {
+		var err error
+		if body, err = contract.Marshal(in); err != nil {
+			t.Fatalf("marshal %s: %v", path, err)
+		}
+		method = http.MethodPost
+	}
+	req, err := http.NewRequest(method, ts.URL+routes.Prefix+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s %s: %v", method, path, err)
+	}
+	if resp.StatusCode != status {
+		t.Fatalf("%s %s: status %d, want %d, body %s", method, path, resp.StatusCode, status, got)
+	}
+	if out != nil {
+		if err := contract.Unmarshal(got, out); err != nil {
+			t.Fatalf("decode %s %s: %v", method, path, err)
+		}
+	}
+}

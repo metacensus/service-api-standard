@@ -5,8 +5,12 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/metacensus/service-api-standard/internal/reviewseed"
 )
 
 const defaultPort = 3001
@@ -16,6 +20,30 @@ type Config struct {
 	// DatabaseURL is a secret: it carries the Postgres password.
 	DatabaseURL    string
 	AllowedOrigins []string
+	// NCBIAPIKey is optional and a secret; without it PubMed answers at NCBI's unkeyed rate.
+	NCBIAPIKey string
+	// ReviewSeed names the review dataset loaded at boot, one of reviewseed.Names; empty loads none.
+	ReviewSeed string
+	// TrustedProxyHops is how many proxies in front append to X-Forwarded-For;
+	// Login and SignUp key their rate limits on the entry that many from the right.
+	// At least 1, and required: behind a proxy every caller would otherwise share its address.
+	TrustedProxyHops int
+	// RateLimitDisabled turns off Login's and SignUp's rate limits.
+	RateLimitDisabled bool
+	// EveryUserMember makes every signed-in user a member of every topic. Staging only.
+	EveryUserMember bool
+	// AnalysisWorker is the service account bound to every spec's session,
+	// "system:serviceaccount:<namespace>:<name>"; empty admits no worker.
+	AnalysisWorker string
+	// AnalysisWorkerAudience is the audience the worker's projected token is
+	// minted for; set exactly when AnalysisWorker is.
+	AnalysisWorkerAudience string
+	// TemporalAddress, TemporalNamespace and StatsTaskQueue name where a
+	// spec's agent session runs, in plaintext; all set or none, and none
+	// starts no session.
+	TemporalAddress   string
+	TemporalNamespace string
+	StatsTaskQueue    string
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -60,11 +88,62 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 	}
 
+	seed := strings.TrimSpace(getenv("REVIEW_SEED"))
+	if seed != "" && !slices.Contains(reviewseed.Names, seed) {
+		problems = append(problems, fmt.Sprintf("REVIEW_SEED must be one of %v or empty (got %q)", reviewseed.Names, seed))
+	}
+
+	hops := 0
+	if raw := strings.TrimSpace(getenv("TRUSTED_PROXY_HOPS")); raw == "" {
+		problems = append(problems, "TRUSTED_PROXY_HOPS is required")
+	} else if n, err := strconv.Atoi(raw); err != nil || n < 1 {
+		problems = append(problems, "TRUSTED_PROXY_HOPS must be an integer of at least 1 (got "+strconv.Quote(raw)+")")
+	} else {
+		hops = n
+	}
+	disabled := false
+	if raw := strings.TrimSpace(getenv("RATE_LIMIT_DISABLED")); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			problems = append(problems, "RATE_LIMIT_DISABLED must be true or false (got "+strconv.Quote(raw)+")")
+		}
+		disabled = b
+	}
+	everyMember := false
+	if raw := strings.TrimSpace(getenv("EVERY_USER_MEMBER")); raw != "" {
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			problems = append(problems, "EVERY_USER_MEMBER must be true or false (got "+strconv.Quote(raw)+")")
+		}
+		everyMember = b
+	}
+
+	worker := strings.TrimSpace(getenv("ANALYSIS_WORKER"))
+	audience := strings.TrimSpace(getenv("ANALYSIS_WORKER_AUDIENCE"))
+	switch {
+	case worker != "" && !serviceAccount.MatchString(worker):
+		problems = append(problems, "ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "+strconv.Quote(worker)+")")
+	case (worker == "") != (audience == ""):
+		problems = append(problems, "ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all")
+	case strings.HasPrefix(audience, "https://kubernetes.default.svc"):
+		// Every pod's automounted token carries the API server's audience.
+		problems = append(problems, "ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's")
+	}
+
+	temporal := []string{strings.TrimSpace(getenv("TEMPORAL_ADDRESS")), strings.TrimSpace(getenv("TEMPORAL_NAMESPACE")), strings.TrimSpace(getenv("STATS_TASK_QUEUE"))}
+	if set := len(slices.DeleteFunc(slices.Clone(temporal), func(v string) bool { return v == "" })); set != 0 && set != len(temporal) {
+		problems = append(problems, "TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all")
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{Port: port, DatabaseURL: dsn, AllowedOrigins: origins}, nil
+	return &Config{TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
+
+// serviceAccount is a Kubernetes service account's username: a namespace and
+// a name, each a DNS label or subdomain.
+var serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
 
 func isOrigin(s string) bool {
 	u, err := url.Parse(s)

@@ -1,25 +1,40 @@
 // Command service is the MetaCensus API over Postgres: it wires a
-// postgres-backed store.Store into metacensus/api's go/service and serves it.
+// postgres-backed store.Store into metacensus/library-api's go/service and serves it.
 package main
 
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/metacensus/api/go/service"
-	"github.com/metacensus/api/go/signing"
+	"github.com/metacensus/library-api/go/auth"
+	"github.com/metacensus/library-api/go/doi"
+	"github.com/metacensus/library-api/go/pubmed"
+	"github.com/metacensus/library-api/go/service"
+	"github.com/metacensus/library-api/go/signing"
+	"golang.org/x/time/rate"
 
+	"github.com/metacensus/service-api-standard/internal/analysis"
+	"github.com/metacensus/service-api-standard/internal/analysis/conversation"
 	"github.com/metacensus/service-api-standard/internal/config"
 	"github.com/metacensus/service-api-standard/internal/postgres"
+	"github.com/metacensus/service-api-standard/internal/reviewseed"
 	"github.com/metacensus/service-api-standard/internal/server"
+	"github.com/metacensus/service-api-standard/internal/stats"
+	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
-const bootTimeout = 30 * time.Second
+const (
+	bootTimeout = 30 * time.Second
+	// providerTimeout bounds a request to a publication provider, PubMed or doi.org.
+	providerTimeout = 10 * time.Second
+)
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -45,13 +60,147 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
-	handlers := service.New(service.Config{Store: postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...))})
-	if err := server.New(cfg.Port, handlers, logger).Run(ctx); err != nil {
+	if cfg.EveryUserMember {
+		logger.Warn("EVERY_USER_MEMBER is on: every enrolled user is a member of every topic; staging only, never production",
+			slog.String("event", "every_user_member"))
+	}
+	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
+	if cfg.ReviewSeed != "" {
+		// The methodology loads before the service starts; the questions, once the seeded topic exists.
+		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Reviews, logger, reviewseed.Interval, reviewseed.Window); err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+	}
+	var reviewer worker.Reviewer
+	if cfg.AnalysisWorker != "" {
+		if reviewer, err = worker.InCluster(cfg.AnalysisWorkerAudience); err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+	}
+	var (
+		agent  analysis.Agent
+		runner analysis.Runner
+	)
+	if cfg.TemporalAddress != "" {
+		workers, err := stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger)
+		if err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+		defer workers.Close()
+		agent, runner = workers, workers
+		if cfg.AnalysisWorker != "" {
+			reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Worker: cfg.AnalysisWorker, Now: svc.Now, Logger: logger}
+			var reaping sync.WaitGroup
+			reaping.Go(func() { reaper.Run(ctx) })
+			// The reaper stops before the client and the pool close, however the server ends.
+			defer func() {
+				stop()
+				reaping.Wait()
+			}()
+		}
+	}
+	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, agent, runner, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
 	logger.Info("stopped cleanly", slog.String("event", "stopped"))
 	return 0
+}
+
+// NCBI allows 3 requests a second without a key and 10 with one.
+const (
+	unkeyedRate = 3
+	keyedRate   = 10
+)
+
+// doiRate is a modest courtesy to doi.org, which asks only for polite use.
+const doiRate = 5
+
+// serviceConfig is what the process serves; pubmedBase is the NCBI endpoint
+// its Resolver and Searcher call, doiBase the doi.org endpoint its Resolver
+// falls back to.
+func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase string) service.Config {
+	perSecond := rate.Limit(unkeyedRate)
+	if cfg.NCBIAPIKey != "" {
+		perSecond = keyedRate
+	}
+	limiter := rate.NewLimiter(perSecond, 1)
+	provider := pubmed.New(pubmed.Config{
+		BaseURL: pubmedBase,
+		APIKey:  cfg.NCBIAPIKey,
+		Tool:    "service-api-standard",
+		// A hung NCBI fails the request instead of holding it.
+		HTTPClient: &http.Client{Timeout: providerTimeout},
+		Wait:       limiter.Wait,
+	})
+	doiProvider := doi.New(doi.Config{
+		BaseURL:    doiBase,
+		HTTPClient: &http.Client{Timeout: providerTimeout},
+		Wait:       rate.NewLimiter(doiRate, 1).Wait,
+	})
+	now, refreshTTL := time.Now, auth.DefaultRefreshTTL
+	return service.Config{
+		// Built here rather than defaulted by service.New, so the analysis
+		// routes mounted beside go/service's resolve the same sessions; from
+		// the clock and lifetime go/service is given, so the two cannot
+		// diverge.
+		Sessions:   postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
+		Now:        now,
+		RefreshTTL: refreshTTL,
+		Store:      postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
+		Unsigned:   postgres.NewUnsigned(pool),
+		Bytes:      postgres.NewBytes(pool),
+		Protocols:  postgres.NewProtocols(pool),
+		Reviews:    postgres.NewReviews(pool),
+		Runs:       postgres.NewRuns(pool),
+		Analyses:   postgres.NewAnalyses(pool),
+		Resolver:   service.Resolvers{provider, doiProvider},
+		Searcher:   provider,
+		RateLimits: service.RateLimits{
+			Disabled:         cfg.RateLimitDisabled,
+			TrustedProxyHops: cfg.TrustedProxyHops,
+		},
+	}
+}
+
+// api is svc's handlers, with the analysis routes go/service leaves to this
+// service served by internal/analysis. Agent, when set, is woken by each
+// member's message; runner, when set, starts each Analysis. A worker, when
+// identity is set, is bound to every spec's session and every Analysis
+// started, verified by reviewer for audience.
+func api(svc service.Config, identity, audience string, reviewer worker.Reviewer, agent analysis.Agent, runner analysis.Runner, logger *slog.Logger) analysis.Mount {
+	var admit func(rpc string) func(http.Handler) http.Handler
+	if identity != "" {
+		admit = (&worker.Admission{Identity: identity, Audience: audience, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
+		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
+		svc.Store = worker.Members{Store: svc.Store}
+	}
+	handlers := service.New(svc)
+	return analysis.Mount{
+		Handlers: handlers,
+		Sessions: svc.Sessions,
+		Admit:    admit,
+		Routes: analysis.New(analysis.Config{
+			Store:    svc.Store,
+			Analyses: svc.Analyses.(conversation.Store),
+			Handlers: handlers,
+			Now:      svc.Now,
+			Worker:   identity,
+			Agent:    agent,
+			Runner:   runner,
+			Logger:   logger,
+		}),
+	}
+}
+
+func storeOptions(cfg *config.Config) []postgres.Option {
+	if cfg.EveryUserMember {
+		return []postgres.Option{postgres.EveryUserMember()}
+	}
+	return nil
 }
 
 func openDatabase(ctx context.Context, url string) (*pgxpool.Pool, error) {

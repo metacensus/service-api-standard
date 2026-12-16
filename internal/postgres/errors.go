@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
-	"github.com/metacensus/api/go/store"
+	"github.com/metacensus/library-api/go/store"
 )
 
 // kindOf is the one place a driver error becomes a store.Kind; "" means the

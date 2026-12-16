@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-var valid = map[string]string{"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173"}
+var valid = map[string]string{"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173", "TRUSTED_PROXY_HOPS": "1"}
 
 func TestLoad(t *testing.T) {
 	tests := []struct {
@@ -17,17 +17,67 @@ func TestLoad(t *testing.T) {
 	}{
 		{
 			name: "success - port defaults",
-			want: &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
+			want: &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
 		},
 		{
 			name:     "success - port and url are trimmed",
 			override: map[string]string{"PORT": " 8080 ", "DATABASE_URL": " postgres://db/x "},
-			want:     &Config{Port: 8080, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
+			want:     &Config{TrustedProxyHops: 1, Port: 8080, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}},
 		},
 		{
 			name:     "success - several trimmed origins",
 			override: map[string]string{"ALLOWED_ORIGINS": "https://a.example, http://localhost:5173"},
-			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"https://a.example", "http://localhost:5173"}},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"https://a.example", "http://localhost:5173"}},
+		},
+		{
+			name:     "success - ncbi key is trimmed",
+			override: map[string]string{"NCBI_API_KEY": " k "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, NCBIAPIKey: "k"},
+		},
+		{
+			name:     "success - review seed is trimmed",
+			override: map[string]string{"REVIEW_SEED": " dpyd "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeed: "dpyd"},
+		},
+		{
+			name:     "success - the analysis worker and its audience",
+			override: map[string]string{"ANALYSIS_WORKER": " system:serviceaccount:staging:stats-agent ", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard"},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, AnalysisWorker: "system:serviceaccount:staging:stats-agent", AnalysisWorkerAudience: "service-api-standard"},
+		},
+		{
+			name:         "error - the analysis worker without its audience",
+			override:     map[string]string{"ANALYSIS_WORKER": "system:serviceaccount:staging:stats-agent"},
+			wantProblems: []string{"ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all"},
+		},
+		{
+			name:         "error - an audience without the analysis worker",
+			override:     map[string]string{"ANALYSIS_WORKER_AUDIENCE": "service-api-standard"},
+			wantProblems: []string{"ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all"},
+		},
+		{
+			name:         "error - the cluster API server's audience",
+			override:     map[string]string{"ANALYSIS_WORKER": "system:serviceaccount:staging:stats-agent", "ANALYSIS_WORKER_AUDIENCE": "https://kubernetes.default.svc.cluster.local"},
+			wantProblems: []string{"ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's"},
+		},
+		{
+			name:         "error - an analysis worker that is not a service account",
+			override:     map[string]string{"ANALYSIS_WORKER": "user:stats", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard"},
+			wantProblems: []string{`ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "user:stats")`},
+		},
+		{
+			name:     "success - the stats agent's temporal",
+			override: map[string]string{"TEMPORAL_ADDRESS": " temporal-frontend.temporal.svc.cluster.local:7233 ", "TEMPORAL_NAMESPACE": "app-staging", "STATS_TASK_QUEUE": "stats"},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, TemporalAddress: "temporal-frontend.temporal.svc.cluster.local:7233", TemporalNamespace: "app-staging", StatsTaskQueue: "stats"},
+		},
+		{
+			name:         "error - temporal without its task queue",
+			override:     map[string]string{"TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app-staging"},
+			wantProblems: []string{"TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all"},
+		},
+		{
+			name:         "error - review seed unknown",
+			override:     map[string]string{"REVIEW_SEED": "nope"},
+			wantProblems: []string{`REVIEW_SEED must be one of [dpyd] or empty (got "nope")`},
 		},
 		{
 			name:         "error - database url blank",
@@ -63,6 +113,36 @@ func TestLoad(t *testing.T) {
 			name:         "error - port too large",
 			override:     map[string]string{"PORT": "65536"},
 			wantProblems: []string{`PORT must be an integer in 1-65535 (got "65536")`},
+		},
+		{
+			name:     "success - hops and the rate limit switch",
+			override: map[string]string{"TRUSTED_PROXY_HOPS": " 2 ", "RATE_LIMIT_DISABLED": "true"},
+			want:     &Config{Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, TrustedProxyHops: 2, RateLimitDisabled: true},
+		},
+		{
+			name:     "success - every user member",
+			override: map[string]string{"EVERY_USER_MEMBER": " true "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, EveryUserMember: true},
+		},
+		{
+			name:         "error - every user member not a boolean",
+			override:     map[string]string{"EVERY_USER_MEMBER": "yes"},
+			wantProblems: []string{`EVERY_USER_MEMBER must be true or false (got "yes")`},
+		},
+		{
+			name:         "error - hops missing",
+			override:     map[string]string{"TRUSTED_PROXY_HOPS": ""},
+			wantProblems: []string{"TRUSTED_PROXY_HOPS is required"},
+		},
+		{
+			name:         "error - hops zero",
+			override:     map[string]string{"TRUSTED_PROXY_HOPS": "0"},
+			wantProblems: []string{`TRUSTED_PROXY_HOPS must be an integer of at least 1 (got "0")`},
+		},
+		{
+			name:         "error - rate limit switch not a boolean",
+			override:     map[string]string{"RATE_LIMIT_DISABLED": "maybe"},
+			wantProblems: []string{`RATE_LIMIT_DISABLED must be true or false (got "maybe")`},
 		},
 		{
 			name:     "error - every problem in one pass",

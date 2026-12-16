@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"time"
 
-	apiserver "github.com/metacensus/api/go/server"
-	"github.com/metacensus/api/go/server/routes"
+	"github.com/klauspost/compress/gzhttp"
+	apiserver "github.com/metacensus/library-api/go/server"
+	"github.com/metacensus/library-api/go/server/routes"
 )
 
 const shutdownGrace = 10 * time.Second
@@ -33,7 +35,14 @@ func New(port int, api Registrar, logger *slog.Logger) *Server {
 	return &Server{port: port, api: api, logger: logger}
 }
 
-// Handler serves the API under routes.Prefix, behind logging and recovery.
+// Handler serves the API under routes.Prefix, behind logging, compression and
+// recovery.
+//
+// A JSON response is compressed, zstd or gzip, when the client accepts it: a
+// run's Result, Vocabulary or ReviewSet is megabytes of JSON, and its time on
+// the wire, not its read, is most of what a reader waits for. Small bodies and
+// every other type, a publication's PDF among them, go out as written. The log
+// counts the bytes sent.
 //
 // /healthz sits outside the prefix and touches nothing, so a database outage
 // cannot fail the process's liveness.
@@ -44,9 +53,58 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
-	s.api.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix})
+	// Each route mounts once: the run writes that carry a paper's records over
+	// a runtime admitting RunBodyBytes, every other over the defaults. PathValue
+	// is named because the filter hides the StdMux.
+	std := apiserver.StdMux{ServeMux: mux}
+	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
+	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue})
 
-	return s.requestLogger(s.recoverPanic(mux))
+	return s.requestLogger(compressJSON(s.recoverPanic(mux)))
+}
+
+// compressJSON is Handler's compression; its options are constants, so an
+// error is a panic that fails the build's tests.
+var compressJSON = func() func(http.Handler) http.HandlerFunc {
+	wrap, err := gzhttp.NewWrapper(gzhttp.ContentTypes([]string{"application/json"}))
+	if err != nil {
+		panic(fmt.Sprintf("server: gzhttp: %v", err))
+	}
+	return wrap
+}()
+
+// RunBodyBytes caps the body of a run write that carries a paper's records: a
+// Result, Vocabulary or ReviewSet of a real extraction run runs to megabytes.
+const RunBodyBytes = 8 << 20
+
+// WideBodies are the RPCs RunBodyBytes admits.
+var WideBodies = []string{"CreateResult", "CreateVocabulary", "CreateReviewSet"}
+
+// widePatterns are WideBodies' routes, by "METHOD pattern"; a name the
+// manifest does not hold is a panic, so a renamed RPC fails the build's tests.
+var widePatterns = func() map[string]bool {
+	wide := map[string]bool{}
+	for _, r := range routes.Routes {
+		if r.Body != "" && slices.Contains(WideBodies, r.RPC) {
+			wide[r.Method+" "+r.Prefix+r.Path] = true
+		}
+	}
+	if len(wide) != len(WideBodies) {
+		panic(fmt.Sprintf("server: the route manifest lacks one of %v", WideBodies))
+	}
+	return wide
+}()
+
+// only forwards the routes that are, or are not, widePatterns.
+type only struct {
+	inner apiserver.Mux
+	wide  bool
+}
+
+func (m only) Method(method, pattern string, handler http.Handler) {
+	if widePatterns[method+" "+pattern] == m.wide {
+		m.inner.Method(method, pattern, handler)
+	}
 }
 
 // statusRecorder remembers the status and size a handler wrote, for the log.

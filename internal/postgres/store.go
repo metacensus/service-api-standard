@@ -1,28 +1,49 @@
-// Package postgres is store.Store over Postgres; see AGENTS.md, "Storage".
+// Package postgres is store.Store and store.Unsigned over Postgres; see AGENTS.md, "Storage".
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/metacensus/api/go/contract"
-	v1 "github.com/metacensus/api/go/metacensus/v1"
-	"github.com/metacensus/api/go/signing"
-	"github.com/metacensus/api/go/store"
+	"github.com/metacensus/library-api/go/contract"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 type Store struct {
 	pool   *pgxpool.Pool
 	policy signing.Policy
+	// everyUserMember makes every enrolled user a member of every topic; see EveryUserMember.
+	everyUserMember bool
 }
+
+// Option configures a Store.
+type Option func(*Store)
+
+// EveryUserMember makes ListMembers and GetMember treat every enrolled user as a
+// member of every topic, ListMemberTopics included, joined when the topic was recorded. It is for staging
+// only, until membership is recorded (metacensus/library-api#132).
+func EveryUserMember() Option { return func(s *Store) { s.everyUserMember = true } }
 
 var _ store.Store = (*Store)(nil)
 
 // New returns a Store over pool; Migrate must already have run.
-func New(pool *pgxpool.Pool, policy signing.Policy) *Store { return &Store{pool: pool, policy: policy} }
+func New(pool *pgxpool.Pool, policy signing.Policy, opts ...Option) *Store {
+	s := &Store{pool: pool, policy: policy}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
 
 func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey, passwordHash string) error {
 	const op = "EnrollUser"
@@ -91,12 +112,96 @@ func (s *Store) ListTopics(ctx context.Context) ([]*v1.TopicSigned, error) {
 	return many(ctx, s.pool, "ListTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} }, `SELECT record FROM topics ORDER BY id`)
 }
 
+func (s *Store) ListMemberTopics(ctx context.Context, userID string) ([]*v1.TopicSigned, error) {
+	if s.everyUserMember {
+		return many(ctx, s.pool, "ListMemberTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} },
+			`SELECT t.record FROM topics t WHERE EXISTS (SELECT 1 FROM users WHERE id = $1 AND email IS NOT NULL) ORDER BY t.id`, userID)
+	}
+	return many(ctx, s.pool, "ListMemberTopics", func() *v1.TopicSigned { return &v1.TopicSigned{} },
+		`SELECT t.record FROM topics t JOIN user_keys k ON k.key_id = t.record #>> '{userSignature,keyId}'
+		WHERE k.user_id = $1 ORDER BY t.id`, userID)
+}
+
+// author derives a topic's only member: the owner of its signing key, joined
+// when the topic was recorded. NotFound if the topic does not exist; a topic
+// whose key resolves to no owner is an error.
+func (s *Store) author(ctx context.Context, op, topicID string) (*v1.Member, error) {
+	var owner *string
+	var doc []byte
+	if err := s.pool.QueryRow(ctx, `SELECT k.user_id, t.record FROM topics t
+		LEFT JOIN user_keys k ON k.key_id = t.record #>> '{userSignature,keyId}' WHERE t.id = $1`, topicID).Scan(&owner, &doc); err != nil {
+		return nil, fail(op, err)
+	}
+	if owner == nil {
+		return nil, fail(op, fmt.Errorf("topic %s: signing key has no owner", topicID))
+	}
+	topic := &v1.TopicSigned{}
+	if err := contract.Unmarshal(doc, topic); err != nil {
+		return nil, fail(op, err)
+	}
+	return &v1.Member{Id: *owner, Joined: topic.GetRecorded()}, nil
+}
+
+func (s *Store) ListMembers(ctx context.Context, topicID string) ([]*v1.Member, error) {
+	m, err := s.author(ctx, "ListMembers", topicID)
+	if err != nil {
+		return nil, err
+	}
+	if s.everyUserMember {
+		return s.allUsersAsMembers(ctx, "ListMembers", m)
+	}
+	return []*v1.Member{m}, nil
+}
+
+// allUsersAsMembers lists every enrolled user as joined when the topic was recorded.
+func (s *Store) allUsersAsMembers(ctx context.Context, op string, author *v1.Member) ([]*v1.Member, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM users WHERE email IS NOT NULL ORDER BY id`)
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	members := make([]*v1.Member, 0, len(ids))
+	for _, id := range ids {
+		members = append(members, &v1.Member{Id: id, Joined: author.GetJoined()})
+	}
+	return members, nil
+}
+
+func (s *Store) GetMember(ctx context.Context, topicID, userID string) (*v1.Member, error) {
+	m, err := s.author(ctx, "GetMember", topicID)
+	if err != nil {
+		return nil, err
+	}
+	if m.GetId() == userID {
+		return m, nil
+	}
+	if s.everyUserMember {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND email IS NOT NULL)`, userID).Scan(&exists); err != nil {
+			return nil, fail("GetMember", err)
+		}
+		if exists {
+			return &v1.Member{Id: userID, Joined: m.GetJoined()}, nil
+		}
+	}
+	return nil, store.NotFound
+}
+
 func (s *Store) CreateProp(ctx context.Context, callerID string, record *v1.PropSigned) error {
 	return write(ctx, s, "CreateProp", callerID, record, func(tx pgx.Tx, doc []byte) error {
 		if _, err := store.ParseID(store.PropID, record.GetId()); err != nil {
 			return err
 		}
-		if err := validateProp(record); err != nil {
+		if err := validateProp(callerID, record); err != nil {
+			return err
+		}
+		if err := validateTarget(ctx, tx, record); err != nil {
+			return err
+		}
+		if err := validateSubject(ctx, tx, record); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO props (topic_id, id, record) VALUES ($1, $2, $3)`,
@@ -119,9 +224,13 @@ func (s *Store) SetVote(ctx context.Context, callerID string, record *v1.VoteSig
 			return err
 		}
 		c := record.GetContent()
-		_, err := tx.Exec(ctx, `INSERT INTO votes (topic_id, prop_id, user_id, record) VALUES ($1, $2, $3, $4)
-			ON CONFLICT (topic_id, prop_id, user_id) DO UPDATE SET record = excluded.record`,
+		tag, err := tx.Exec(ctx, `INSERT INTO votes (topic_id, prop_id, user_id, record) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (topic_id, prop_id, user_id) DO UPDATE SET record = excluded.record
+			WHERE votes.record->'removal' IS NULL`,
 			c.GetTopicId(), c.GetPropId(), c.GetUserId(), doc)
+		if err == nil && tag.RowsAffected() == 0 {
+			return store.AlreadyExists
+		}
 		return err
 	})
 }
@@ -131,32 +240,17 @@ func (s *Store) ListVotes(ctx context.Context, topicID, propID string) ([]*v1.Vo
 		`SELECT record FROM votes WHERE topic_id = $1 AND prop_id = $2 ORDER BY user_id`, topicID, propID)
 }
 
-func (s *Store) CreatePublication(ctx context.Context, record *v1.Publication) error {
-	const op = "CreatePublication"
-	if _, err := store.ParseID(store.PublicationID, record.GetId()); err != nil {
-		return err
+func (s *Store) ListTopicVotes(ctx context.Context, topicID, userID string) ([]*v1.VoteSigned, error) {
+	const op = "ListTopicVotes"
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM topics WHERE id = $1)`, topicID).Scan(&exists); err != nil {
+		return nil, fail(op, err)
 	}
-	if err := validatePublication(record); err != nil {
-		return err
+	if !exists {
+		return nil, store.NotFound
 	}
-	doc, err := contract.Marshal(record)
-	if err != nil {
-		return fail(op, err)
-	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO publications (id, doi, pmid, record) VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), $4)`,
-		record.GetId(), record.GetDoi(), record.GetPmid(), doc)
-	return fail(op, err)
-}
-
-func (s *Store) GetPublication(ctx context.Context, id string) (*v1.Publication, error) {
-	return one(ctx, s.pool, "GetPublication", &v1.Publication{}, `SELECT record FROM publications WHERE id = $1`, id)
-}
-
-// FindPublication orders the DOI's holder first; an empty argument matches
-// nothing, since an absent id is stored as NULL.
-func (s *Store) FindPublication(ctx context.Context, doi, pmid string) (*v1.Publication, error) {
-	return one(ctx, s.pool, "FindPublication", &v1.Publication{},
-		`SELECT record FROM publications WHERE doi = $1 OR pmid = $2 ORDER BY (doi = $1) IS TRUE DESC LIMIT 1`, doi, pmid)
+	return many(ctx, s.pool, op, func() *v1.VoteSigned { return &v1.VoteSigned{} },
+		`SELECT record FROM votes WHERE topic_id = $1 AND ($2 = '' OR user_id = $2) ORDER BY prop_id, user_id`, topicID, userID)
 }
 
 func (s *Store) CreatePaper(ctx context.Context, callerID string, record *v1.PaperSigned) error {
@@ -185,6 +279,46 @@ func (s *Store) ListPapers(ctx context.Context, topicID string) ([]*v1.PaperSign
 func (s *Store) FindPaper(ctx context.Context, topicID, publicationID string) (*v1.PaperSigned, error) {
 	return one(ctx, s.pool, "FindPaper", &v1.PaperSigned{},
 		`SELECT record FROM papers WHERE topic_id = $1 AND publication_id = $2`, topicID, publicationID)
+}
+
+func (s *Store) CreatePublicationFile(ctx context.Context, callerID string, record *v1.PublicationFileSigned) error {
+	return write(ctx, s, "CreatePublicationFile", callerID, record, func(tx pgx.Tx, doc []byte) error {
+		if _, err := store.ParseID(store.PublicationFileID, record.GetId()); err != nil {
+			return err
+		}
+		if err := validateFile(record); err != nil {
+			return err
+		}
+		c := record.GetContent()
+		var publicationID string
+		if err := tx.QueryRow(ctx, `SELECT publication_id FROM publication_versions WHERE id = $1`, c.GetPublicationVersionId()).Scan(&publicationID); err != nil {
+			if kindOf(err) == store.NotFound {
+				return store.InvalidContent
+			}
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO publication_files (id, version_id, publication_id, sha256, record) VALUES ($1, $2, $3, $4, $5)`,
+			record.GetId(), c.GetPublicationVersionId(), publicationID, c.GetSha256(), doc)
+		return err
+	})
+}
+
+func (s *Store) GetPublicationFile(ctx context.Context, publicationID, fileID string) (*v1.PublicationFileSigned, error) {
+	return one(ctx, s.pool, "GetPublicationFile", &v1.PublicationFileSigned{},
+		`SELECT record FROM publication_files WHERE publication_id = $1 AND id = $2`, publicationID, fileID)
+}
+
+func (s *Store) ListPublicationFiles(ctx context.Context, publicationID string) ([]*v1.PublicationFileSigned, error) {
+	const op = "ListPublicationFiles"
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM publications WHERE id = $1)`, publicationID).Scan(&exists); err != nil {
+		return nil, fail(op, err)
+	}
+	if !exists {
+		return nil, store.NotFound
+	}
+	return many(ctx, s.pool, op, func() *v1.PublicationFileSigned { return &v1.PublicationFileSigned{} },
+		`SELECT record FROM publication_files WHERE publication_id = $1 ORDER BY id`, publicationID)
 }
 
 type signed[C proto.Message] interface {
@@ -227,18 +361,24 @@ func verify[C proto.Message](s *Store, op string, pub *ecdsa.PublicKey, record s
 	return nil
 }
 
+// queryer is what a pool and a transaction share.
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // one returns the single record sql selects, or store.NotFound.
-func one[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, m M, sql string, args ...any) (M, error) {
+func one[M proto.Message](ctx context.Context, db queryer, op string, m M, sql string, args ...any) (M, error) {
 	var doc []byte
-	if err := pool.QueryRow(ctx, sql, args...).Scan(&doc); err != nil {
+	if err := db.QueryRow(ctx, sql, args...).Scan(&doc); err != nil {
 		return m, fail(op, err)
 	}
-	return m, fail(op, contract.Unmarshal(doc, m))
+	return m, fail(op, decode(doc, m))
 }
 
 // many returns every record sql selects, never nil.
-func many[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, newM func() M, sql string, args ...any) ([]M, error) {
-	rows, err := pool.Query(ctx, sql, args...)
+func many[M proto.Message](ctx context.Context, db queryer, op string, newM func() M, sql string, args ...any) ([]M, error) {
+	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fail(op, err)
 	}
@@ -248,10 +388,161 @@ func many[M proto.Message](ctx context.Context, pool *pgxpool.Pool, op string, n
 		if err := row.Scan(&doc); err != nil {
 			return m, err
 		}
-		return m, contract.Unmarshal(doc, m)
+		return m, decode(doc, m)
 	})
 	if out == nil && err == nil {
 		out = []M{}
 	}
 	return out, fail(op, err)
+}
+
+// decode reads doc into m and, for an anchored record that still holds its
+// content, checks the content against the digest its user signature carries
+// as the assertion's challenge. An anchored record holds content or removal.
+func decode(doc []byte, m proto.Message) error {
+	if err := contract.Unmarshal(doc, m); err != nil {
+		return err
+	}
+	if store.FormOf(m) != v1.Form_Anchored {
+		return nil
+	}
+	r := m.ProtoReflect()
+	fields := r.Descriptor().Fields()
+	name := r.Descriptor().FullName()
+	if !r.Has(fields.ByName("content")) {
+		if r.Has(fields.ByName("removal")) {
+			return nil
+		}
+		return fmt.Errorf("%s: holds neither content nor removal", name)
+	}
+	sig := r.Get(fields.ByName("user_signature")).Message().Interface().(*v1.Signature)
+	signed, err := challenge(sig)
+	if err != nil {
+		return fmt.Errorf("%s: user signature: %w", name, err)
+	}
+	digest, err := store.Digest(m)
+	if err != nil {
+		return fmt.Errorf("%s: digest: %v", name, err) // %v: a stored record's fault is no caller's InvalidContent
+	}
+	if !bytes.Equal(signed, digest) {
+		return fmt.Errorf("%s: content no longer yields the digest its user signature holds", name)
+	}
+	return nil
+}
+
+// challenge is the digest sig's assertion signs: clientDataJSON.challenge.
+func challenge(sig *v1.Signature) ([]byte, error) {
+	cdj, err := base64.RawURLEncoding.DecodeString(sig.GetAssertion().GetClientDataJson())
+	if err != nil {
+		return nil, err
+	}
+	var cd struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.Unmarshal(cdj, &cd); err != nil {
+		return nil, err
+	}
+	return base64.RawURLEncoding.DecodeString(cd.Challenge)
+}
+
+var _ store.Remover = (*Store)(nil)
+
+// RemoveContent clears the content of the stored record record names and sets
+// removal on it, leaving both signatures. A removed user's email is freed.
+// Removing a removed record changes nothing, whether record is as read since
+// or as written before.
+func (s *Store) RemoveContent(ctx context.Context, record proto.Message, removal *v1.Removal) error {
+	const op = "RemoveContent"
+	if store.FormOf(record) != v1.Form_Anchored {
+		return store.InvalidContent
+	}
+	table, where, args, err := held(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	if table == "" {
+		return store.InvalidContent
+	}
+	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		stored := record.ProtoReflect().New().Interface()
+		var doc []byte
+		if err := tx.QueryRow(ctx, `SELECT record FROM `+table+` WHERE `+where+` FOR UPDATE`, args...).Scan(&doc); err != nil {
+			return err
+		}
+		if err := contract.Unmarshal(doc, stored); err != nil {
+			return err
+		}
+		m := stored.ProtoReflect()
+		fields := m.Descriptor().Fields()
+		if m.Has(fields.ByName("removal")) {
+			if !proto.Equal(sealed(stored), sealed(record)) {
+				return store.NotFound
+			}
+			return nil
+		}
+		if !proto.Equal(stored, record) {
+			return store.NotFound
+		}
+		m.Clear(fields.ByName("content"))
+		m.Set(fields.ByName("removal"), protoreflect.ValueOfMessage(proto.Clone(removal).ProtoReflect()))
+		doc, err := contract.Marshal(stored)
+		if err != nil {
+			return err
+		}
+		set := fmt.Sprintf("record = $%d", len(args)+1)
+		if table == "users" {
+			set += ", email = NULL"
+		}
+		_, err = tx.Exec(ctx, `UPDATE `+table+` SET `+set+` WHERE `+where, append(args, doc)...)
+		return err
+	}))
+}
+
+// sealed is record without the content and removal its signatures outlive.
+func sealed(record proto.Message) proto.Message {
+	out := proto.Clone(record)
+	m := out.ProtoReflect()
+	fields := m.Descriptor().Fields()
+	m.Clear(fields.ByName("content"))
+	m.Clear(fields.ByName("removal"))
+	return out
+}
+
+// keyed is the condition on a topic's record id, which names the topic too
+// while the content that holds it remains.
+func keyed(id, topicID string) (where string, args []any) {
+	if topicID == "" {
+		return "id = $1", []any{id}
+	}
+	return "topic_id = $1 AND id = $2", []any{topicID, id}
+}
+
+// held names the table, and the key as a condition over $1.., of the row
+// record is stored in, whether or not its content is removed. A vote has no
+// id, so a removed one is found by its user signature.
+func held(record proto.Message) (table, where string, args []any, err error) {
+	switch r := record.(type) {
+	case *v1.UserSigned:
+		return "users", "id = $1", []any{r.GetId()}, nil
+	case *v1.TopicSigned:
+		return "topics", "id = $1", []any{r.GetId()}, nil
+	case *v1.PropSigned:
+		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
+		return "props", where, args, nil
+	case *v1.PaperSigned:
+		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
+		return "papers", where, args, nil
+	case *v1.PublicationFileSigned:
+		return "publication_files", "id = $1", []any{r.GetId()}, nil
+	case *v1.VoteSigned:
+		if c := r.GetContent(); c != nil {
+			return "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}, nil
+		}
+		sig, err := contract.Marshal(r.GetUserSignature())
+		if err != nil {
+			return "", "", nil, err
+		}
+		return "votes", "record->'userSignature' = $1::jsonb", []any{string(sig)}, nil
+	}
+	return "", "", nil, nil
 }

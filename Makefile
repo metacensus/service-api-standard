@@ -41,7 +41,8 @@ test-race:
 
 ## test-adapter — the Postgres adapter suite against a container (needs Docker)
 test-adapter:
-	go test -tags=integration -race -count=1 -timeout 15m ./...
+	@# -p 1: no two test binaries race to start testcontainers' Ryuk reaper
+	go test -tags=integration -race -count=1 -p 1 -timeout 15m ./...
 
 ## test-artifact — the built image against Postgres (needs Docker; SERVICE_IMAGE skips the build)
 test-artifact:
@@ -98,14 +99,14 @@ docker-build:
 VERSION ?=
 TYPE    ?= patch
 
-## release — refuse an unreleased metacensus/api, then tag and push the next version (TYPE=patch|minor|major, or VERSION=1.2.3)
+## release — refuse an unreleased metacensus/library-api, then tag and push the next version (TYPE=patch|minor|major, or VERSION=1.2.3)
 release:
 	@set -e; \
 	VERSION=$$(./scripts/version.sh "$(VERSION)" "$(TYPE)"); \
 	TAG="v$$VERSION"; \
-	API=$$(GOWORK=off go list -m -f '{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/metacensus/api); \
+	API=$$(GOWORK=off go list -m -f '{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/metacensus/library-api); \
 	if printf '%s' "$$API" | grep -Eq '[0-9]{14}-[0-9a-f]{12}|=>'; then \
-		echo "Error: go.mod requires github.com/metacensus/api $$API, not a release; refusing to tag"; \
+		echo "Error: go.mod requires github.com/metacensus/library-api $$API, not a release; refusing to tag"; \
 		exit 1; \
 	fi; \
 	MSG="Release $$VERSION"; \

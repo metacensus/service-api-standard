@@ -4,18 +4,21 @@ package postgres_test
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"slices"
 	"testing"
 
-	v1 "github.com/metacensus/api/go/metacensus/v1"
-	"github.com/metacensus/api/go/signing"
-	"github.com/metacensus/api/go/store"
-	"github.com/metacensus/api/go/store/storetest"
+	"github.com/metacensus/library-api/go/contract"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
+	"github.com/metacensus/library-api/go/store/storetest"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+	"github.com/metacensus/service-api-standard/internal/signtest"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -23,8 +26,138 @@ var policy = signing.ParticipantPolicy(storetest.Origin)
 
 func TestStore_Conformance(t *testing.T) {
 	storetest.Run(t, storetest.Harness{
-		Open:       func(t *testing.T) store.Store { return postgres.New(pgtest.Shared(t), policy) },
+		Open: func(t *testing.T) store.Store { return postgres.New(pgtest.Shared(t), policy) },
+		Unsigned: func(t *testing.T) store.Unsigned {
+			return postgres.NewUnsigned(pgtest.Shared(t))
+		},
 		Signatures: storetest.Hard,
+		Tamper:     tamper,
+		Alter:      alter,
+	})
+}
+
+// tamper empties the stored content of record's row, so a read of it no longer
+// yields the digest its signature holds.
+func tamper(t *testing.T, s store.Store, record proto.Message) func() {
+	t.Helper()
+	return rewrite(t, record, func(doc []byte) []byte {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(doc, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["content"] = json.RawMessage(`{}`)
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	})
+}
+
+// alter changes a string of the stored content of record's row and keeps the
+// content, so a read of it no longer yields the digest its signature holds.
+func alter(t *testing.T, s store.Store, record proto.Message) func() {
+	t.Helper()
+	return rewrite(t, record, func(doc []byte) []byte {
+		stored := record.ProtoReflect().New().Interface()
+		if err := contract.Unmarshal(doc, stored); err != nil {
+			t.Fatal(err)
+		}
+		m := stored.ProtoReflect()
+		content := m.Get(m.Descriptor().Fields().ByName("content")).Message()
+		fields := content.Descriptor().Fields()
+		for i := 0; i < fields.Len(); i++ {
+			if f := fields.Get(i); f.Kind() == protoreflect.StringKind && !f.IsList() && !f.IsMap() {
+				content.Set(f, protoreflect.ValueOfString(content.Get(f).String()+"x"))
+				out, err := contract.Marshal(stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+		}
+		t.Fatalf("alter: no string field in the content of %T", record)
+		return nil
+	})
+}
+
+// rewrite replaces the stored document of record's row with change of it, and
+// returns what puts the original back.
+func rewrite(t *testing.T, record proto.Message, change func(doc []byte) []byte) func() {
+	t.Helper()
+	pool := pgtest.Shared(t)
+	table, where, args, err := postgres.Held(record)
+	if err != nil || table == "" {
+		t.Fatalf("no row of %T: %v", record, err)
+	}
+	var doc []byte
+	if err := pool.QueryRow(t.Context(), `SELECT record FROM `+table+` WHERE `+where, args...).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	set := func(ctx context.Context, doc []byte) error {
+		_, err := pool.Exec(ctx, `UPDATE `+table+` SET record = $`+fmt.Sprint(len(args)+1)+` WHERE `+where, append(slices.Clone(args), doc)...)
+		return err
+	}
+	if err := set(t.Context(), change(doc)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := set(context.Background(), doc); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A stored anchored record holding neither content nor removal fails its read
+// with no Kind, which a backend answers as 500.
+func TestStore_ReadHoldingNeitherContentNorRemoval(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
+	me := enroll(t, s, "u@example.test")
+	topic := topicBy(t, s, me)
+
+	if _, err := pool.Exec(t.Context(), `UPDATE topics SET record = record - 'content' WHERE id = $1`, topic.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.GetTopic(t.Context(), topic.GetId())
+	if err == nil || store.KindOf(err) != "" {
+		t.Errorf("GetTopic = %v, want an error with no Kind", err)
+	}
+}
+
+func TestUnsigned_Conformance(t *testing.T) {
+	storetest.RunUnsigned(t, storetest.UnsignedHarness{
+		Open: func(t *testing.T) store.Unsigned { return postgres.NewUnsigned(pgtest.Shared(t)) },
+	})
+}
+
+func TestBytes_Conformance(t *testing.T) {
+	storetest.RunBytes(t, storetest.BytesHarness{
+		Open: func(t *testing.T) store.Bytes { return postgres.NewBytes(pgtest.Shared(t)) },
+	})
+}
+
+func TestProtocols_Conformance(t *testing.T) {
+	storetest.RunProtocols(t, storetest.ProtocolsHarness{
+		Open: func(t *testing.T) store.Protocols { return postgres.NewProtocols(pgtest.Shared(t)) },
+	})
+}
+
+func TestRuns_Conformance(t *testing.T) {
+	storetest.RunRuns(t, storetest.RunsHarness{
+		Open: func(t *testing.T) store.Runs { return postgres.NewRuns(pgtest.Shared(t)) },
+	})
+}
+
+func TestReviews_Conformance(t *testing.T) {
+	storetest.RunReviews(t, storetest.ReviewsHarness{
+		Open: func(t *testing.T) store.Reviews { return postgres.NewReviews(pgtest.Shared(t)) },
+	})
+}
+
+func TestAnalyses_Conformance(t *testing.T) {
+	storetest.RunAnalyses(t, storetest.AnalysesHarness{
+		Open: func(t *testing.T) store.Analyses { return postgres.NewAnalyses(pgtest.Shared(t)) },
 	})
 }
 
@@ -56,25 +189,46 @@ func TestStore_NulInContent(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := signing.EncodePublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	userID := store.NewID(store.UserID)
 	user := &v1.UserSigned{Id: userID, Content: &v1.User{Email: "u@example.test"}}
-	user.Interpretation, user.UserSignature = sign(t, key, user.GetContent())
-	if err := s.EnrollUser(ctx, user, pub, "hash"); err != nil {
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
 	}
 
 	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a\x00b"}}
-	topic.Interpretation, topic.UserSignature = sign(t, key, topic.GetContent())
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
 	if err := s.CreateTopic(ctx, userID, topic); store.KindOf(err) != store.InvalidContent {
 		t.Errorf("CreateTopic = %v, want InvalidContent", err)
+	}
+}
+
+// A removed user's email no longer enrolls a credential and can be enrolled again.
+func TestStore_RemovedUserFreesEmail(t *testing.T) {
+	s := postgres.New(pgtest.Fresh(t), policy)
+	ctx := context.Background()
+
+	enroll := func() *v1.UserSigned {
+		me := signtest.New(t, storetest.RPID, storetest.Origin)
+		user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+		user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+		if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+			t.Fatalf("EnrollUser: %v", err)
+		}
+		return user
+	}
+	first := enroll()
+	removal := &v1.Removal{UserId: first.GetId(), Recorded: timestamppb.Now()}
+	if err := s.RemoveContent(ctx, first, removal); err != nil {
+		t.Fatalf("RemoveContent: %v", err)
+	}
+	if _, _, err := s.Credential(ctx, "u@example.test"); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("Credential = %v, want Unauthenticated", err)
+	}
+	second := enroll()
+	if id, _, err := s.Credential(ctx, "u@example.test"); err != nil || id != second.GetId() {
+		t.Errorf("Credential = %q, %v, want %q", id, err, second.GetId())
 	}
 }
 
@@ -86,24 +240,4 @@ func TestStore_ClosedPool(t *testing.T) {
 	if _, err := s.ListTopics(context.Background()); store.KindOf(err) != store.Unavailable {
 		t.Errorf("ListTopics = %v, want Unavailable", err)
 	}
-}
-
-func sign(t *testing.T, key *ecdsa.PrivateKey, content proto.Message) (*v1.Interpretation, *v1.Signature) {
-	t.Helper()
-	keyID, err := signing.KeyID(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interp := signing.Interpretation(content)
-	at := timestamppb.Now()
-	challenge, err := signing.UserChallenge(content, interp, keyID, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authData := signing.AuthenticatorData(storetest.RPID, signing.FlagUP|signing.FlagUV)
-	assertion, err := signing.Assert(key, challenge, authData, signing.ClientData{Type: signing.TypeGet, Origin: storetest.Origin})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return interp, &v1.Signature{KeyId: keyID, Time: at, Assertion: assertion}
 }
