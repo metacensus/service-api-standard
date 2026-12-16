@@ -135,7 +135,8 @@ func TestWorkers_Gone(t *testing.T) {
 		wantErr bool
 	}{
 		{"success - running", enums.WORKFLOW_EXECUTION_STATUS_RUNNING, nil, false, false},
-		{"success - completed", enums.WORKFLOW_EXECUTION_STATUS_COMPLETED, nil, true, false},
+		{"success - completed, as one whose lease is denied ends", enums.WORKFLOW_EXECUTION_STATUS_COMPLETED, nil, true, false},
+		{"success - failed, as one that loses its lease ends", enums.WORKFLOW_EXECUTION_STATUS_FAILED, nil, true, false},
 		{"success - terminated", enums.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil, true, false},
 		{"success - never started", 0, serviceerror.NewNotFound("workflow not found"), true, false},
 		{"error - Temporal unreachable", 0, serviceerror.NewUnavailable("unavailable"), false, true},

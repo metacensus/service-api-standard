@@ -24,6 +24,8 @@ const describeTimeout = 10 * time.Second
 
 const ended = "the stats worker ended without a result"
 
+// RunningAnalyses is the store the reaper lists Analyses from and posts them
+// Failed to.
 type RunningAnalyses interface {
 	// ListRunningAnalyses returns, across topics, at most limit Analyses
 	// still Running whose record was recorded before cutoff, with ids after
@@ -32,6 +34,7 @@ type RunningAnalyses interface {
 	UpdateAnalysis(ctx context.Context, callerID string, record *v1.Analysis) error
 }
 
+// Workflows asks Temporal after each Analysis's workflow.
 type Workflows interface {
 	// Gone reports whether the Analysis's workflow has ended, or never
 	// started.
@@ -48,6 +51,7 @@ type Reaper struct {
 	Logger    *slog.Logger
 }
 
+// Run reaps at once, then every reapInterval, until ctx ends.
 func (r *Reaper) Run(ctx context.Context) {
 	ticker := time.NewTicker(reapInterval)
 	defer ticker.Stop()
