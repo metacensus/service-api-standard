@@ -25,7 +25,7 @@ const describeTimeout = 10 * time.Second
 const ended = "the stats worker ended without a result"
 
 // RunningAnalyses is the store the reaper lists Analyses from and posts them
-// Failed to, each as its runner.
+// Failed to.
 type RunningAnalyses interface {
 	// ListRunningAnalyses returns, across topics, at most limit Analyses
 	// still Running whose record was recorded before cutoff, with ids after
