@@ -11,7 +11,6 @@ import (
 
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // fakeStore stands in for persistence. Embedding the nil interface makes any
@@ -46,7 +45,7 @@ type harness struct {
 func newHarness(t *testing.T, api Registrar) *harness {
 	t.Helper()
 	if api == nil {
-		api = service.New(service.Config{Store: &fakeStore{}, BcryptCost: bcrypt.MinCost})
+		api = service.New(service.Config{Store: &fakeStore{}})
 	}
 
 	logs := &logBuffer{}
