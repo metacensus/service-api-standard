@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -271,6 +272,99 @@ func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
 	_, possession := other.Sign(key.GetContent())
 	if err := s.EnrollKey(ctx, user.GetId(), key, possession); store.KindOf(err) != store.Unauthenticated {
 		t.Errorf("EnrollKey = %v, want Unauthenticated", err)
+	}
+}
+
+// A row rewritten with its content and the challenge its assertion carries
+// together still holds a digest the content yields; its assertion, signed over
+// the original, does not verify, and no read returns it.
+func TestStore_ReadRefusesRewrittenRecord(t *testing.T) {
+	s := postgres.New(pgtest.Shared(t), policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+	if err := s.CreateTopic(ctx, user.GetId(), topic); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	if _, err := s.GetTopic(ctx, topic.GetId()); err != nil {
+		t.Fatalf("GetTopic before the rewrite: %v", err)
+	}
+
+	rewrite(t, topic, func(doc []byte) []byte {
+		stored := &v1.TopicSigned{}
+		if err := contract.Unmarshal(doc, stored); err != nil {
+			t.Fatal(err)
+		}
+		stored.Content.Name = "another topic"
+		digest, err := store.Digest(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cdj, err := base64.RawURLEncoding.DecodeString(stored.GetUserSignature().GetAssertion().GetClientDataJson())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cd map[string]any
+		if err := json.Unmarshal(cdj, &cd); err != nil {
+			t.Fatal(err)
+		}
+		cd["challenge"] = base64.RawURLEncoding.EncodeToString(digest)
+		if cdj, err = json.Marshal(cd); err != nil {
+			t.Fatal(err)
+		}
+		stored.UserSignature.Assertion.ClientDataJson = base64.RawURLEncoding.EncodeToString(cdj)
+		out, err := contract.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	})
+
+	if _, err := s.GetTopic(ctx, topic.GetId()); err == nil {
+		t.Error("GetTopic of a rewritten record succeeded")
+	}
+	if _, err := s.ListTopics(ctx); err == nil {
+		t.Error("ListTopics over a rewritten record succeeded")
+	}
+}
+
+// A record whose content was removed verifies over its kept digest, and its
+// signer's removal does not stop it.
+func TestStore_RemovedRecordsVerifyOverKeptDigest(t *testing.T) {
+	s := postgres.New(pgtest.Fresh(t), policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+	if err := s.CreateTopic(ctx, user.GetId(), topic); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	removal := &v1.Removal{UserId: user.GetId(), Recorded: timestamppb.Now()}
+	for _, record := range []proto.Message{topic, user} {
+		if err := s.RemoveContent(ctx, record, removal); err != nil {
+			t.Fatalf("RemoveContent of %T: %v", record, err)
+		}
+	}
+
+	if got, err := s.GetTopic(ctx, topic.GetId()); err != nil || got.GetRemoval() == nil {
+		t.Errorf("GetTopic = %v, %v, want the removed topic", got, err)
+	}
+	if got, err := s.GetUser(ctx, user.GetId()); err != nil || got.GetRemoval() == nil {
+		t.Errorf("GetUser = %v, %v, want the removed user", got, err)
+	}
+	if _, err := s.ListTopics(ctx); err != nil {
+		t.Errorf("ListTopics: %v", err)
 	}
 }
 
