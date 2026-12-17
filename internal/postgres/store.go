@@ -75,13 +75,15 @@ func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey
 	}))
 }
 
-// Authenticate resolves each key id as write does, verifies the assertion
+// Authenticate resolves each key id as write does, but only to a user not
+// removed (removal frees the email), verifies the assertion
 // under the first enrolled one, and returns its owner. Every refusal is bare
 // Unauthenticated, so a failure reveals nothing about which keys are enrolled.
 func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []byte, assertion *v1.Signature_Assertion) (string, error) {
 	for _, keyID := range keyIDs {
 		var owner, publicKey string
-		err := s.pool.QueryRow(ctx, `SELECT user_id, public_key FROM user_keys WHERE key_id = $1`, keyID).Scan(&owner, &publicKey)
+		err := s.pool.QueryRow(ctx, `SELECT k.user_id, k.public_key FROM user_keys k JOIN users u ON u.id = k.user_id
+			WHERE k.key_id = $1 AND u.email IS NOT NULL`, keyID).Scan(&owner, &publicKey)
 		if kindOf(err) == store.NotFound {
 			continue
 		}

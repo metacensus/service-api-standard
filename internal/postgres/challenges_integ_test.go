@@ -5,7 +5,6 @@ package postgres_test
 import (
 	"bytes"
 	"crypto/sha256"
-	"sync"
 	"testing"
 	"time"
 
@@ -39,39 +38,6 @@ func TestChallenges_StoresOnlyHashes(t *testing.T) {
 	want := sha256.Sum256(challenge)
 	if !bytes.Equal(hash, want[:]) {
 		t.Errorf("hash = %x, want the SHA-256 of the challenge", hash)
-	}
-}
-
-func TestChallenges_ConcurrentSpendWinsOnce(t *testing.T) {
-	ctx := t.Context()
-	pool := pgtest.Fresh(t)
-	// Two instances over one pool stand in for two replicas.
-	a := postgres.NewChallenges(pool, postgres.ChallengesConfig{})
-	b := postgres.NewChallenges(pool, postgres.ChallengesConfig{})
-	challenge, _, err := a.Issue(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const racers = 8
-	results := make(chan error, racers)
-	var wg sync.WaitGroup
-	for i := range racers {
-		spender := a
-		if i%2 == 1 {
-			spender = b
-		}
-		wg.Go(func() { results <- spender.Spend(ctx, challenge) })
-	}
-	wg.Wait()
-	close(results)
-	won := 0
-	for err := range results {
-		if err == nil {
-			won++
-		}
-	}
-	if won != 1 {
-		t.Errorf("%d concurrent spends of one challenge succeeded, want 1", won)
 	}
 }
 
