@@ -14,7 +14,7 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | — | Required. A Postgres connection string; it carries the password. |
-| `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. |
+| `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. A read verifies a stored signature against this list too, so a list only grows: removing an origin makes the records signed from it fail to read. |
 | `TRUSTED_PROXY_HOPS` | — | Required, at least 1. How many proxies in front append to `X-Forwarded-For`; Login and SignUp rate-limit on the entry that many from the right, the caller's address. |
 | `RATE_LIMIT_DISABLED` | `false` | `true` turns off Login's and SignUp's rate limits, whose rates are library-api's `service.RateLimits` defaults. |
 | `EVERY_USER_MEMBER` | `false` | `true` makes every enrolled user a member of every topic, so every route gated on topic membership (protocols, reviews, runs and analyses, writes included) admits any signed-in user and `ListTopics?memberId=` lists every topic; by default only a topic's author is a member. For staging only: production must never set it. Logged as a warning at start. It comes out when membership is recorded ([metacensus/library-api#132](https://github.com/metacensus/library-api/issues/132)). |
