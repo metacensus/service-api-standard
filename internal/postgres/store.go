@@ -102,6 +102,15 @@ func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []b
 	return "", store.Unauthenticated
 }
 
+// EnrollKey and ListKeys are stubs until service-api-standard#53 implements them.
+func (s *Store) EnrollKey(context.Context, string, *v1.KeySigned, *v1.Signature) error {
+	return store.Unavailable
+}
+
+func (s *Store) ListKeys(context.Context, string) ([]*v1.KeySigned, error) {
+	return nil, store.Unavailable
+}
+
 func (s *Store) GetUser(ctx context.Context, id string) (*v1.UserSigned, error) {
 	return one(ctx, s.pool, "GetUser", &v1.UserSigned{}, `SELECT record FROM users WHERE id = $1`, id)
 }
