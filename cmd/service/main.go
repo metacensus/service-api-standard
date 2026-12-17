@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -52,7 +53,7 @@ func run(logger *slog.Logger) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	pool, err := openDatabase(ctx, cfg.DatabaseURL)
+	pool, err := openDatabase(ctx, cfg)
 	if err != nil {
 		logger.Error("refusing to start", slog.String("error", err.Error()))
 		return 1
@@ -203,15 +204,33 @@ func storeOptions(cfg *config.Config) []postgres.Option {
 	return nil
 }
 
-func openDatabase(ctx context.Context, url string) (*pgxpool.Pool, error) {
+// openDatabase migrates, then opens the pool the service serves over. With
+// MigrationURL set the migrations run over a pool of their own, closed before
+// serving; otherwise they run over the serving pool.
+func openDatabase(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
 
-	pool, err := pgxpool.New(ctx, url)
+	if cfg.MigrationURL != "" {
+		migrator, err := pgxpool.New(ctx, cfg.MigrationURL)
+		if err != nil {
+			return nil, fmt.Errorf("migration database: %w", err)
+		}
+		err = migrator.Ping(ctx)
+		if err == nil {
+			err = postgres.Migrate(ctx, migrator)
+		}
+		migrator.Close()
+		if err != nil {
+			return nil, fmt.Errorf("migration database: %w", err)
+		}
+	}
+
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, err
 	}
-	if err = pool.Ping(ctx); err == nil {
+	if err = pool.Ping(ctx); err == nil && cfg.MigrationURL == "" {
 		err = postgres.Migrate(ctx, pool)
 	}
 	if err != nil {
