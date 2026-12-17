@@ -406,9 +406,12 @@ func TestStore_ReadRefusesRemovedRecordWithBadAssertion(t *testing.T) {
 	}
 	for name, edit := range map[string]func(*v1.TopicSigned){
 		"signature": func(r *v1.TopicSigned) {
-			sig := []byte(r.GetUserSignature().GetAssertion().GetSignature())
-			sig[len(sig)-2] ^= 1 // a base64url digit that stays one
-			r.UserSignature.Assertion.Signature = string(sig)
+			der, err := base64.RawURLEncoding.DecodeString(r.GetUserSignature().GetAssertion().GetSignature())
+			if err != nil {
+				t.Fatal(err)
+			}
+			der[len(der)-1] ^= 1 // still base64url once encoded, so the read fails at the ECDSA check
+			r.UserSignature.Assertion.Signature = base64.RawURLEncoding.EncodeToString(der)
 		},
 		"spec":        func(r *v1.TopicSigned) { r.Interpretation.Spec = "other" },
 		"contentType": func(r *v1.TopicSigned) { r.Interpretation.ContentType = "metacensus.v1.Other" },
