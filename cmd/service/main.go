@@ -228,14 +228,14 @@ func openDatabase(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error
 
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("database: %w", err)
 	}
 	if err = pool.Ping(ctx); err == nil && cfg.MigrationURL == "" {
 		err = postgres.Migrate(ctx, pool)
 	}
 	if err != nil {
 		pool.Close()
-		return nil, err
+		return nil, fmt.Errorf("database: %w", err)
 	}
 	return pool, nil
 }
