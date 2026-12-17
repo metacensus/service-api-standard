@@ -239,6 +239,41 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	}
 }
 
+// A removed user's key signs no write, an enrollment of a further key included.
+func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
+	s := postgres.New(pgtest.Fresh(t), policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	newTopic := func() *v1.TopicSigned {
+		topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+		topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+		return topic
+	}
+	if err := s.CreateTopic(ctx, user.GetId(), newTopic()); err != nil {
+		t.Fatalf("CreateTopic before removal: %v", err)
+	}
+	if err := s.RemoveContent(ctx, user, &v1.Removal{UserId: user.GetId(), Recorded: timestamppb.Now()}); err != nil {
+		t.Fatalf("RemoveContent: %v", err)
+	}
+
+	if err := s.CreateTopic(ctx, user.GetId(), newTopic()); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("CreateTopic = %v, want Unauthenticated", err)
+	}
+
+	other := signtest.New(t, storetest.RPID, storetest.Origin)
+	key := &v1.KeySigned{Id: store.NewID(store.KeyID), Content: &v1.Key{UserId: user.GetId(), PublicKey: other.PublicKey}}
+	key.Interpretation, key.UserSignature = me.Sign(key.GetContent())
+	_, possession := other.Sign(key.GetContent())
+	if err := s.EnrollKey(ctx, user.GetId(), key, possession); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("EnrollKey = %v, want Unauthenticated", err)
+	}
+}
+
 func TestStore_ClosedPool(t *testing.T) {
 	pool := pgtest.Fresh(t)
 	s := postgres.New(pool, policy)
