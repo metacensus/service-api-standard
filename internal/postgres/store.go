@@ -102,13 +102,36 @@ func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []b
 	return "", store.Unauthenticated
 }
 
-// EnrollKey and ListKeys are stubs until service-api-standard#53 implements them.
-func (s *Store) EnrollKey(context.Context, string, *v1.KeySigned, *v1.Signature) error {
-	return store.Unavailable
+// EnrollKey binds the key record names to callerID's account in user_keys, where
+// sign-up's key is bound, so it resolves on every later write and login.
+func (s *Store) EnrollKey(ctx context.Context, callerID string, record *v1.KeySigned, possession *v1.Signature) error {
+	return write(ctx, s, "EnrollKey", callerID, record, func(tx pgx.Tx, doc []byte) error {
+		if _, err := store.ParseID(store.KeyID, record.GetId()); err != nil {
+			return err
+		}
+		c := record.GetContent()
+		keyID := possession.GetKeyId()
+		pub, err := signing.EnrolledKey(c.GetPublicKey(), keyID)
+		if err != nil || c.GetUserId() != callerID {
+			return store.InvalidContent
+		}
+		if err := signing.VerifyUser(pub, c, record.GetInterpretation(), possession, s.policy); err != nil {
+			return store.Errf(store.SignatureInvalid, "EnrollKey", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO user_keys (key_id, user_id, public_key) VALUES ($1, $2, $3)`,
+			keyID, callerID, c.GetPublicKey()); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO enrolled_keys (id, user_id, key_id, record) VALUES ($1, $2, $3, $4)`,
+			record.GetId(), callerID, keyID, doc)
+		return err
+	})
 }
 
-func (s *Store) ListKeys(context.Context, string) ([]*v1.KeySigned, error) {
-	return nil, store.Unavailable
+// ListKeys returns the keys userID enrolled through EnrollKey, oldest first.
+func (s *Store) ListKeys(ctx context.Context, userID string) ([]*v1.KeySigned, error) {
+	return many(ctx, s.pool, "ListKeys", func() *v1.KeySigned { return &v1.KeySigned{} },
+		`SELECT record FROM enrolled_keys WHERE user_id = $1 ORDER BY seq`, userID)
 }
 
 func (s *Store) GetUser(ctx context.Context, id string) (*v1.UserSigned, error) {
@@ -549,6 +572,8 @@ func held(record proto.Message) (table, where string, args []any, err error) {
 	switch r := record.(type) {
 	case *v1.UserSigned:
 		return "users", "id = $1", []any{r.GetId()}, nil
+	case *v1.KeySigned:
+		return "enrolled_keys", "id = $1", []any{r.GetId()}, nil
 	case *v1.TopicSigned:
 		return "topics", "id = $1", []any{r.GetId()}, nil
 	case *v1.PropSigned:
