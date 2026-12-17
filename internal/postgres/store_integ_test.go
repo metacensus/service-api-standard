@@ -204,27 +204,38 @@ func TestStore_NulInContent(t *testing.T) {
 	}
 }
 
-// A removed user's email can be enrolled again.
+// A removed user's key no longer logs in, and its email can be enrolled again.
 func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
 
-	enroll := func() *v1.UserSigned {
+	enroll := func() (*v1.UserSigned, *signtest.Participant) {
 		me := signtest.New(t, storetest.RPID, storetest.Origin)
 		user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
 		user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 		if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 			t.Fatalf("EnrollUser: %v", err)
 		}
-		return user
+		return user, me
 	}
-	first := enroll()
+	login := func(me *signtest.Participant) (string, error) {
+		challenge := []byte("a challenge")
+		return s.Authenticate(ctx, []string{me.KeyID}, challenge, me.Login(challenge))
+	}
+	first, firstKey := enroll()
+	if id, err := login(firstKey); err != nil || id != first.GetId() {
+		t.Fatalf("Authenticate before removal = %q, %v, want %q", id, err, first.GetId())
+	}
 	removal := &v1.Removal{UserId: first.GetId(), Recorded: timestamppb.Now()}
 	if err := s.RemoveContent(ctx, first, removal); err != nil {
 		t.Fatalf("RemoveContent: %v", err)
 	}
-	if second := enroll(); second.GetId() == first.GetId() {
-		t.Errorf("re-enrolled id = %q, want a new one", second.GetId())
+	if _, err := login(firstKey); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("Authenticate after removal = %v, want Unauthenticated", err)
+	}
+	second, secondKey := enroll()
+	if id, err := login(secondKey); err != nil || id != second.GetId() {
+		t.Errorf("Authenticate as the re-enrolled user = %q, %v, want %q", id, err, second.GetId())
 	}
 }
 
