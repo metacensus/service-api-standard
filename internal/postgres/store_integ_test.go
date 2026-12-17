@@ -204,7 +204,7 @@ func TestStore_NulInContent(t *testing.T) {
 	}
 }
 
-// A removed user's email no longer enrolls a credential and can be enrolled again.
+// A removed user's email can be enrolled again.
 func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
@@ -223,12 +223,8 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	if err := s.RemoveContent(ctx, first, removal); err != nil {
 		t.Fatalf("RemoveContent: %v", err)
 	}
-	if _, _, err := s.Credential(ctx, "u@example.test"); store.KindOf(err) != store.Unauthenticated {
-		t.Errorf("Credential = %v, want Unauthenticated", err)
-	}
-	second := enroll()
-	if id, _, err := s.Credential(ctx, "u@example.test"); err != nil || id != second.GetId() {
-		t.Errorf("Credential = %q, %v, want %q", id, err, second.GetId())
+	if second := enroll(); second.GetId() == first.GetId() {
+		t.Errorf("re-enrolled id = %q, want a new one", second.GetId())
 	}
 }
 

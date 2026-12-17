@@ -25,7 +25,6 @@ import (
 	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/signing"
 	"github.com/metacensus/library-api/go/store"
-	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -81,7 +80,6 @@ func TestServiceConfig(t *testing.T) {
 	}))
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
-	cfg.BcryptCost = bcrypt.MinCost
 	ts := httptest.NewServer(server.New(0, api(cfg, "", "", nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
@@ -99,6 +97,20 @@ func TestServiceConfig(t *testing.T) {
 		defer mu.Unlock()
 		return append([]url.Values(nil), ncbi...)
 	}
+
+	t.Run("success - a login by challenge and assertion opens a session, and spends the challenge", func(t *testing.T) {
+		var ch v1.LoginChallenge
+		call(t, ts, "/login-challenge", "", &v1.LoginChallengeCreateRequest{}, http.StatusOK, &ch)
+		raw, err := base64.RawURLEncoding.DecodeString(ch.GetChallenge())
+		if err != nil {
+			t.Fatalf("decode challenge: %v", err)
+		}
+		login := &v1.LoginRequest{Assertion: me.Login(raw)}
+		var in v1.Session
+		call(t, ts, "/login", "", login, http.StatusOK, &in)
+		call(t, ts, "/self", in.GetToken(), nil, http.StatusOK, &v1.UserSigned{})
+		call(t, ts, "/login", "", login, http.StatusUnauthorized, nil)
+	})
 
 	t.Run("error - a publication no provider knows is not found", func(t *testing.T) {
 		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: &v1.Identifier{Scheme: v1.Identifier_Doi, Value: "10.1000/unknown"}}, http.StatusNotFound, nil)
@@ -346,7 +358,6 @@ func (r *runner) Start(_ context.Context, a *v1.Analysis) error {
 // posts; and it reaches nothing its bindings do not name.
 func TestWorkerAdmission(t *testing.T) {
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
-	cfg.BcryptCost = bcrypt.MinCost
 	rn := &runner{}
 	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, audience, reviewer{}, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)

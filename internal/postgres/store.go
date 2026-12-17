@@ -75,15 +75,29 @@ func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey
 	}))
 }
 
-func (s *Store) Credential(ctx context.Context, email string) (id, passwordHash string, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT id, password_hash FROM users WHERE email = $1`, email).Scan(&id, &passwordHash)
-	if kindOf(err) == store.NotFound {
-		return "", "", store.Unauthenticated // never reveal whether an email is enrolled
+// Authenticate resolves each key id as write does, verifies the assertion
+// under the first enrolled one, and returns its owner. Every refusal is bare
+// Unauthenticated, so a failure reveals nothing about which keys are enrolled.
+func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []byte, assertion *v1.Signature_Assertion) (string, error) {
+	for _, keyID := range keyIDs {
+		var owner, publicKey string
+		err := s.pool.QueryRow(ctx, `SELECT user_id, public_key FROM user_keys WHERE key_id = $1`, keyID).Scan(&owner, &publicKey)
+		if kindOf(err) == store.NotFound {
+			continue
+		}
+		if err != nil {
+			return "", fail("Authenticate", err)
+		}
+		pub, err := signing.DecodePublicKey(publicKey)
+		if err != nil {
+			return "", fail("Authenticate", err)
+		}
+		if err := signing.VerifyAssertion(pub, assertion, challenge, s.policy); err != nil {
+			return "", store.Unauthenticated
+		}
+		return owner, nil
 	}
-	if err != nil {
-		return "", "", fail("Credential", err)
-	}
-	return id, passwordHash, nil
+	return "", store.Unauthenticated
 }
 
 func (s *Store) GetUser(ctx context.Context, id string) (*v1.UserSigned, error) {

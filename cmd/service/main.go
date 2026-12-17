@@ -141,10 +141,12 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 	now, refreshTTL := time.Now, auth.DefaultRefreshTTL
 	return service.Config{
 		// Built here rather than defaulted by service.New, so the analysis
-		// routes mounted beside go/service's resolve the same sessions; from
+		// routes mounted beside go/service's resolve the same sessions, and so
+		// every replica spends the same challenges; from
 		// the clock and lifetime go/service is given, so the two cannot
 		// diverge.
 		Sessions:   postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
+		Challenges: postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
 		Now:        now,
 		RefreshTTL: refreshTTL,
 		Store:      postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
