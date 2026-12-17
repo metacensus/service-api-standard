@@ -78,11 +78,10 @@ func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey
 // enrolledKey resolves keyID to its owner and public key, as store.NotFound
 // unless the key is enrolled to a user not removed (removal frees the email).
 // Authenticate and write both resolve through it.
-func enrolledKey(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, keyID string) (owner, publicKey string, err error) {
+// A write passes lock, so a removal waits for the write's transaction.
+func enrolledKey(ctx context.Context, q queryer, keyID, lock string) (owner, publicKey string, err error) {
 	err = q.QueryRow(ctx, `SELECT k.user_id, k.public_key FROM user_keys k JOIN users u ON u.id = k.user_id
-		WHERE k.key_id = $1 AND u.email IS NOT NULL`, keyID).Scan(&owner, &publicKey)
+		WHERE k.key_id = $1 AND u.email IS NOT NULL `+lock, keyID).Scan(&owner, &publicKey)
 	return owner, publicKey, err
 }
 
@@ -91,7 +90,7 @@ func enrolledKey(ctx context.Context, q interface {
 // Unauthenticated, so a failure reveals nothing about which keys are enrolled.
 func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []byte, assertion *v1.Signature_Assertion) (string, error) {
 	for _, keyID := range keyIDs {
-		owner, publicKey, err := enrolledKey(ctx, s.pool, keyID)
+		owner, publicKey, err := enrolledKey(ctx, s.pool, keyID, "")
 		if kindOf(err) == store.NotFound {
 			continue
 		}
@@ -387,7 +386,7 @@ type signed[C proto.Message] interface {
 // write runs fn with the marshalled record once the signature is callerID's and stands.
 func write[C proto.Message](ctx context.Context, s *Store, op, callerID string, record signed[C], fn func(tx pgx.Tx, doc []byte) error) error {
 	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		owner, publicKey, err := enrolledKey(ctx, tx, record.GetUserSignature().GetKeyId())
+		owner, publicKey, err := enrolledKey(ctx, tx, record.GetUserSignature().GetKeyId(), "FOR SHARE OF u")
 		if kindOf(err) == store.NotFound || (err == nil && owner != callerID) {
 			return store.Unauthenticated
 		}
