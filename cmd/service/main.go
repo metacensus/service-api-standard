@@ -140,25 +140,27 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
 	now, refreshTTL := time.Now, auth.DefaultRefreshTTL
+	policy := signing.ParticipantPolicy(cfg.AllowedOrigins...)
 	return service.Config{
 		// Built here rather than defaulted by service.New, so the analysis
 		// routes mounted beside go/service's resolve the same sessions, and so
 		// every replica spends the same challenges; from
 		// the clock and lifetime go/service is given, so the two cannot
 		// diverge.
-		Sessions:   postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
-		Challenges: postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
-		Now:        now,
-		RefreshTTL: refreshTTL,
-		Store:      postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
-		Unsigned:   postgres.NewUnsigned(pool),
-		Bytes:      postgres.NewBytes(pool),
-		Protocols:  postgres.NewProtocols(pool),
-		Reviews:    postgres.NewReviews(pool),
-		Runs:       postgres.NewRuns(pool),
-		Analyses:   postgres.NewAnalyses(pool),
-		Resolver:   service.Resolvers{provider, doiProvider},
-		Searcher:   provider,
+		Sessions:    postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
+		Challenges:  postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
+		Now:         now,
+		RefreshTTL:  refreshTTL,
+		Store:       postgres.New(pool, policy, storeOptions(cfg)...),
+		Unsigned:    postgres.NewUnsigned(pool),
+		Bytes:       postgres.NewBytes(pool),
+		Protocols:   postgres.NewProtocols(pool),
+		Reviews:     postgres.NewReviews(pool),
+		Runs:        postgres.NewRuns(pool),
+		Analyses:    postgres.NewAnalyses(pool),
+		DeviceLinks: postgres.NewDeviceLinks(pool, policy),
+		Resolver:    service.Resolvers{provider, doiProvider},
+		Searcher:    provider,
 		RateLimits: service.RateLimits{
 			Disabled:         cfg.RateLimitDisabled,
 			TrustedProxyHops: cfg.TrustedProxyHops,
