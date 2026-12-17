@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/signing"
@@ -86,7 +87,12 @@ func alter(t *testing.T, s store.Store, record proto.Message) func() {
 // returns what puts the original back.
 func rewrite(t *testing.T, record proto.Message, change func(doc []byte) []byte) func() {
 	t.Helper()
-	pool := pgtest.Shared(t)
+	return rewriteIn(t, pgtest.Shared(t), record, change)
+}
+
+// rewriteIn is rewrite over pool.
+func rewriteIn(t *testing.T, pool *pgxpool.Pool, record proto.Message, change func(doc []byte) []byte) func() {
+	t.Helper()
 	table, where, args, err := postgres.Held(record)
 	if err != nil || table == "" {
 		t.Fatalf("no row of %T: %v", record, err)
@@ -279,7 +285,8 @@ func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
 // together still holds a digest the content yields; its assertion, signed over
 // the original, does not verify, and no read returns it.
 func TestStore_ReadRefusesRewrittenRecord(t *testing.T) {
-	s := postgres.New(pgtest.Shared(t), policy)
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
 	ctx := context.Background()
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
@@ -296,7 +303,7 @@ func TestStore_ReadRefusesRewrittenRecord(t *testing.T) {
 		t.Fatalf("GetTopic before the rewrite: %v", err)
 	}
 
-	rewrite(t, topic, func(doc []byte) []byte {
+	rewriteIn(t, pool, topic, func(doc []byte) []byte {
 		stored := &v1.TopicSigned{}
 		if err := contract.Unmarshal(doc, stored); err != nil {
 			t.Fatal(err)
@@ -365,6 +372,55 @@ func TestStore_RemovedRecordsVerifyOverKeptDigest(t *testing.T) {
 	}
 	if _, err := s.ListTopics(ctx); err != nil {
 		t.Errorf("ListTopics: %v", err)
+	}
+}
+
+// A removed record whose kept assertion no longer verifies is refused on read.
+func TestStore_ReadRefusesRemovedRecordWithBadAssertion(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
+	ctx := context.Background()
+	me := enroll(t, s, "u@example.test")
+	topic := topicBy(t, s, me)
+	if err := s.RemoveContent(ctx, topic, &v1.Removal{UserId: me.id, Recorded: timestamppb.Now()}); err != nil {
+		t.Fatalf("RemoveContent: %v", err)
+	}
+	if _, err := s.GetTopic(ctx, topic.GetId()); err != nil {
+		t.Fatalf("GetTopic before the rewrite: %v", err)
+	}
+
+	change := func(edit func(*v1.TopicSigned)) func() {
+		t.Helper()
+		return rewriteIn(t, pool, topic, func(doc []byte) []byte {
+			stored := &v1.TopicSigned{}
+			if err := contract.Unmarshal(doc, stored); err != nil {
+				t.Fatal(err)
+			}
+			edit(stored)
+			out, err := contract.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		})
+	}
+	for name, edit := range map[string]func(*v1.TopicSigned){
+		"signature": func(r *v1.TopicSigned) {
+			sig := []byte(r.GetUserSignature().GetAssertion().GetSignature())
+			sig[len(sig)-2] ^= 1 // a base64url digit that stays one
+			r.UserSignature.Assertion.Signature = string(sig)
+		},
+		"spec":        func(r *v1.TopicSigned) { r.Interpretation.Spec = "other" },
+		"contentType": func(r *v1.TopicSigned) { r.Interpretation.ContentType = "metacensus.v1.Other" },
+	} {
+		restore := change(edit)
+		if _, err := s.GetTopic(ctx, topic.GetId()); err == nil {
+			t.Errorf("GetTopic with a removed record's %s changed succeeded", name)
+		}
+		if _, err := s.ListTopics(ctx); err == nil {
+			t.Errorf("ListTopics with a removed record's %s changed succeeded", name)
+		}
+		restore()
 	}
 }
 

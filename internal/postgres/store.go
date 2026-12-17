@@ -458,7 +458,11 @@ func signedOne[M proto.Message](ctx context.Context, s *Store, op string, m M, s
 	if err := contract.Unmarshal(doc, m); err != nil {
 		return m, fail(op, err)
 	}
-	return m, fail(op, s.verifySigned(ctx, newKeyring(), m))
+	keys, err := s.keysOf(ctx, m)
+	if err != nil {
+		return m, fail(op, err)
+	}
+	return m, fail(op, s.verifySigned(keys, m))
 }
 
 // signedMany is many for records a user signed. Every row is read before any
@@ -482,9 +486,12 @@ func signedMany[M proto.Message](ctx context.Context, s *Store, op string, newM 
 	if out == nil {
 		out = []M{}
 	}
-	keys := newKeyring()
+	keys, err := s.keysOf(ctx, protoSlice(out)...)
+	if err != nil {
+		return nil, fail(op, err)
+	}
 	for _, m := range out {
-		if err := s.verifySigned(ctx, keys, m); err != nil {
+		if err := s.verifySigned(keys, m); err != nil {
 			return nil, fail(op, err)
 		}
 	}
@@ -503,28 +510,61 @@ func decode(doc []byte, m proto.Message) error {
 	return nil
 }
 
-// keyring holds the public keys one read resolved, so a list of records
-// signed under a few keys decodes each key once.
+// keyring holds the public keys one read resolved, by key id.
 type keyring map[string]*ecdsa.PublicKey
 
-func newKeyring() keyring { return keyring{} }
+func protoSlice[M proto.Message](ms []M) []proto.Message {
+	out := make([]proto.Message, len(ms))
+	for i, m := range ms {
+		out[i] = m
+	}
+	return out
+}
 
-// key resolves keyID through user_keys, which keeps a removed user's key: a
-// signature outlives the removal of what it signed.
-func (k keyring) key(ctx context.Context, db queryer, keyID string) (*ecdsa.PublicKey, error) {
-	if pub, ok := k[keyID]; ok {
-		return pub, nil
+// userSignature is the user signature of an anchored record, nil of any other.
+func userSignature(m proto.Message) *v1.Signature {
+	if store.FormOf(m) != v1.Form_Anchored {
+		return nil
 	}
-	var enc string
-	if err := db.QueryRow(ctx, `SELECT public_key FROM user_keys WHERE key_id = $1`, keyID).Scan(&enc); err != nil {
-		return nil, err
+	r := m.ProtoReflect()
+	return r.Get(r.Descriptor().Fields().ByName("user_signature")).Message().Interface().(*v1.Signature)
+}
+
+// keysOf resolves the keys the anchored records among ms are signed under, in
+// one query. It reads user_keys without the enrolled-user filter, which keeps
+// a removed user's key: a signature outlives the removal of what it signed.
+// Each key is bound to its id, as enrolling it bound it.
+func (s *Store) keysOf(ctx context.Context, ms ...proto.Message) (keyring, error) {
+	var ids []string
+	for _, m := range ms {
+		if sig := userSignature(m); sig != nil {
+			ids = append(ids, sig.GetKeyId())
+		}
 	}
-	pub, err := signing.DecodePublicKey(enc)
+	keys := keyring{}
+	if len(ids) == 0 {
+		return keys, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT key_id, public_key FROM user_keys WHERE key_id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
-	k[keyID] = pub
-	return pub, nil
+	type enrolled struct{ keyID, publicKey string }
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (enrolled, error) {
+		var e enrolled
+		return e, row.Scan(&e.keyID, &e.publicKey)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range found {
+		pub, err := signing.EnrolledKey(e.publicKey, e.keyID)
+		if err != nil {
+			return nil, fmt.Errorf("enrolled key %q: %v", e.keyID, err) // %v: a stored key's fault is no caller's InvalidContent
+		}
+		keys[e.keyID] = pub
+	}
+	return keys, nil
 }
 
 // verifySigned checks an anchored record's user signature against the signer's
@@ -532,8 +572,9 @@ func (k keyring) key(ctx context.Context, db queryer, keyID string) (*ecdsa.Publ
 // by signing.VerifyUser. A record whose content was removed holds only the
 // digest its assertion carries, and the assertion is verified over that.
 // Records of other forms hold no user signature to check.
-func (s *Store) verifySigned(ctx context.Context, keys keyring, m proto.Message) error {
-	if store.FormOf(m) != v1.Form_Anchored {
+func (s *Store) verifySigned(keys keyring, m proto.Message) error {
+	sig := userSignature(m)
+	if sig == nil {
 		return nil
 	}
 	r := m.ProtoReflect()
@@ -543,17 +584,23 @@ func (s *Store) verifySigned(ctx context.Context, keys keyring, m proto.Message)
 	if !r.Has(content) && !r.Has(fields.ByName("removal")) {
 		return fmt.Errorf("%s: holds neither content nor removal", name)
 	}
-	sig := r.Get(fields.ByName("user_signature")).Message().Interface().(*v1.Signature)
-	pub, err := keys.key(ctx, s.pool, sig.GetKeyId())
-	if err != nil {
-		return fmt.Errorf("%s: signer's key: %w", name, err)
+	pub, ok := keys[sig.GetKeyId()]
+	if !ok {
+		return fmt.Errorf("%s: no enrolled key %q", name, sig.GetKeyId())
 	}
+	interp := r.Get(fields.ByName("interpretation")).Message().Interface().(*v1.Interpretation)
 	if r.Has(content) {
-		interp := r.Get(fields.ByName("interpretation")).Message().Interface().(*v1.Interpretation)
 		if err := signing.VerifyUser(pub, r.Get(content).Message().Interface(), interp, sig, s.policy); err != nil {
 			return fmt.Errorf("%s: user signature does not verify over the content: %v", name, err) // %v: a stored record's fault is no caller's SignatureInvalid
 		}
 		return nil
+	}
+	// The kept digest was signed under the interpretation the record keeps.
+	if interp.GetSpec() != signing.Spec {
+		return fmt.Errorf("%s: interpretation spec is %q, want %q", name, interp.GetSpec(), signing.Spec)
+	}
+	if want := string(content.Message().FullName()); interp.GetContentType() != want {
+		return fmt.Errorf("%s: interpretation contentType is %q, want %q", name, interp.GetContentType(), want)
 	}
 	digest, err := challenge(sig)
 	if err != nil {
