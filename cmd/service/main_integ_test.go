@@ -494,3 +494,10 @@ func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Messag
 		}
 	}
 }
+
+func TestServiceConfig_HoldsDeviceLinks(t *testing.T) {
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	if cfg.DeviceLinks == nil {
+		t.Error("serviceConfig(...).DeviceLinks = nil, want the Postgres store")
+	}
+}

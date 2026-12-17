@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,20 +13,29 @@ import (
 )
 
 // DeviceLinks is store.DeviceLinks over the device_links table. Every expiry
-// is read against the database's clock, `expires > now()`, so a link is absent
-// from its expiry on, whichever replica reads it. Each create deletes the
-// expired rows first, which leaves code unique among live links.
+// is compared against the injected clock, `expires > $now`, so a link is absent
+// from its expiry on. Each create deletes the expired rows first, which leaves
+// code unique among live links.
 type DeviceLinks struct {
 	pool   *pgxpool.Pool
 	policy signing.Policy
+	now    func() time.Time
 }
 
 var _ store.DeviceLinks = (*DeviceLinks)(nil)
 
+// DeviceLinksConfig tunes DeviceLinks; a nil Now takes time.Now.
+type DeviceLinksConfig struct {
+	Now func() time.Time
+}
+
 // NewDeviceLinks returns a DeviceLinks over pool, verifying each possession
 // under policy; Migrate must already have run.
-func NewDeviceLinks(pool *pgxpool.Pool, policy signing.Policy) *DeviceLinks {
-	return &DeviceLinks{pool: pool, policy: policy}
+func NewDeviceLinks(pool *pgxpool.Pool, policy signing.Policy, cfg DeviceLinksConfig) *DeviceLinks {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &DeviceLinks{pool: pool, policy: policy, now: cfg.Now}
 }
 
 func (d *DeviceLinks) CreateDeviceLink(ctx context.Context, link *v1.DeviceLink) error {
@@ -38,29 +48,30 @@ func (d *DeviceLinks) CreateDeviceLink(ctx context.Context, link *v1.DeviceLink)
 		return fail(op, err)
 	}
 	return fail(op, pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM device_links WHERE expires <= now()`); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM device_links WHERE expires <= $1`, d.now()); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO device_links (id, code, state, expires, record) VALUES ($1, $2, $3, $4, $5)`,
-			link.GetId(), link.GetCode(), link.GetState().String(), link.GetExpires().AsTime(), doc)
+		_, err := tx.Exec(ctx, `INSERT INTO device_links (id, code, expires, record) VALUES ($1, $2, $3, $4)`,
+			link.GetId(), link.GetCode(), link.GetExpires().AsTime(), doc)
 		return err
 	}))
 }
 
 func (d *DeviceLinks) GetDeviceLink(ctx context.Context, id string) (*v1.DeviceLink, error) {
-	return one(ctx, d.pool, "GetDeviceLink", &v1.DeviceLink{}, `SELECT record FROM device_links WHERE id = $1 AND expires > now()`, id)
+	return one(ctx, d.pool, "GetDeviceLink", &v1.DeviceLink{}, `SELECT record FROM device_links WHERE id = $1 AND expires > $2`, id, d.now())
 }
 
 func (d *DeviceLinks) LookupDeviceLink(ctx context.Context, code string) (*v1.DeviceLink, error) {
-	return one(ctx, d.pool, "LookupDeviceLink", &v1.DeviceLink{}, `SELECT record FROM device_links WHERE code = $1 AND expires > now()`, code)
+	return one(ctx, d.pool, "LookupDeviceLink", &v1.DeviceLink{}, `SELECT record FROM device_links WHERE code = $1 AND expires > $2`, code, d.now())
 }
 
-// ClaimDeviceLink is one UPDATE conditional on Pending, so of any number of
-// concurrent claims exactly one finds the row Pending.
+// ClaimDeviceLink locks the live row, then moves it with one UPDATE conditional
+// on Pending, so of any number of concurrent claims exactly one finds the row
+// Pending.
 func (d *DeviceLinks) ClaimDeviceLink(ctx context.Context, id string, claim *v1.DeviceLinkClaim) error {
 	const op = "ClaimDeviceLink"
 	return fail(op, pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		link, err := one(ctx, tx, op, &v1.DeviceLink{}, `SELECT record FROM device_links WHERE id = $1 AND expires > now()`, id)
+		link, err := one(ctx, tx, op, &v1.DeviceLink{}, `SELECT record FROM device_links WHERE id = $1 AND expires > $2 FOR UPDATE`, id, d.now())
 		if err != nil {
 			return err
 		}
@@ -69,30 +80,16 @@ func (d *DeviceLinks) ClaimDeviceLink(ctx context.Context, id string, claim *v1.
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE device_links SET state = $2, record = $3
-			WHERE id = $1 AND expires > now() AND state = $4`,
-			id, v1.DeviceLink_Claimed.String(), doc, v1.DeviceLink_Pending.String())
+		tag, err := tx.Exec(ctx, `UPDATE device_links SET record = $2 WHERE id = $1 AND record->>'state' = $3`,
+			id, doc, v1.DeviceLink_Pending.String())
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return d.refusal(ctx, tx, id)
+			return store.AlreadyExists
 		}
 		return nil
 	}))
-}
-
-// refusal says why a conditional update touched no row: the link is gone or
-// has expired, or it is no longer in the state the update wanted.
-func (d *DeviceLinks) refusal(ctx context.Context, tx pgx.Tx, id string) error {
-	var live bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM device_links WHERE id = $1 AND expires > now())`, id).Scan(&live); err != nil {
-		return err
-	}
-	if !live {
-		return store.NotFound
-	}
-	return store.AlreadyExists
 }
 
 // ProveDeviceLink holds the row's lock from the read to the write, so the
@@ -100,7 +97,7 @@ func (d *DeviceLinks) refusal(ctx context.Context, tx pgx.Tx, id string) error {
 func (d *DeviceLinks) ProveDeviceLink(ctx context.Context, id string, possession *v1.DeviceLinkPossession) error {
 	const op = "ProveDeviceLink"
 	return fail(op, pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		link, err := one(ctx, tx, op, &v1.DeviceLink{}, `SELECT record FROM device_links WHERE id = $1 AND expires > now() FOR UPDATE`, id)
+		link, err := one(ctx, tx, op, &v1.DeviceLink{}, `SELECT record FROM device_links WHERE id = $1 AND expires > $2 FOR UPDATE`, id, d.now())
 		if err != nil {
 			return err
 		}
@@ -118,8 +115,7 @@ func (d *DeviceLinks) ProveDeviceLink(ctx context.Context, id string, possession
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE device_links SET state = $2, record = $3 WHERE id = $1`,
-			id, v1.DeviceLink_Proven.String(), doc)
+		_, err = tx.Exec(ctx, `UPDATE device_links SET record = $2 WHERE id = $1`, id, doc)
 		return err
 	}))
 }

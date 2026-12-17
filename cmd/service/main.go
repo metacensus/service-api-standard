@@ -158,7 +158,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Reviews:     postgres.NewReviews(pool),
 		Runs:        postgres.NewRuns(pool),
 		Analyses:    postgres.NewAnalyses(pool),
-		DeviceLinks: postgres.NewDeviceLinks(pool, policy),
+		DeviceLinks: postgres.NewDeviceLinks(pool, policy, postgres.DeviceLinksConfig{Now: now}),
 		Resolver:    service.Resolvers{provider, doiProvider},
 		Searcher:    provider,
 		RateLimits: service.RateLimits{
