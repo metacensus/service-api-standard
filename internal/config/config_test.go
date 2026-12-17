@@ -35,6 +35,11 @@ func TestLoad(t *testing.T) {
 			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, NCBIAPIKey: "k"},
 		},
 		{
+			name:     "success - migration url is trimmed",
+			override: map[string]string{"MIGRATION_DATABASE_URL": " postgres://owner@db/x "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", MigrationURL: "postgres://owner@db/x", AllowedOrigins: []string{"http://localhost:5173"}},
+		},
+		{
 			name:     "success - review seed is trimmed",
 			override: map[string]string{"REVIEW_SEED": " dpyd "},
 			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeed: "dpyd"},

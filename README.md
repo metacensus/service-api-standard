@@ -14,6 +14,7 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | — | Required. A Postgres connection string; it carries the password. |
+| `MIGRATION_DATABASE_URL` | — | Optional. A Postgres connection string, with its password, for the role that owns the schema. Set, the migrations run over it at boot on a pool that closes before the service serves over `DATABASE_URL`, whose role then needs no DDL rights; unset, they run over `DATABASE_URL`. |
 | `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. A read verifies a stored signature against this list too, so a list only grows: removing an origin makes the records signed from it fail to read. |
 | `TRUSTED_PROXY_HOPS` | — | Required, at least 1. How many proxies in front append to `X-Forwarded-For`; Login and SignUp rate-limit on the entry that many from the right, the caller's address. |
 | `RATE_LIMIT_DISABLED` | `false` | `true` turns off Login's and SignUp's rate limits, whose rates are library-api's `service.RateLimits` defaults. |
