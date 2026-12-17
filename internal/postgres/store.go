@@ -75,15 +75,23 @@ func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey
 	}))
 }
 
-// Authenticate resolves each key id as write does, but only to a user not
-// removed (removal frees the email), verifies the assertion
+// enrolledKey resolves keyID to its owner and public key, as store.NotFound
+// unless the key is enrolled to a user not removed (removal frees the email).
+// Authenticate and write both resolve through it.
+func enrolledKey(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, keyID string) (owner, publicKey string, err error) {
+	err = q.QueryRow(ctx, `SELECT k.user_id, k.public_key FROM user_keys k JOIN users u ON u.id = k.user_id
+		WHERE k.key_id = $1 AND u.email IS NOT NULL`, keyID).Scan(&owner, &publicKey)
+	return owner, publicKey, err
+}
+
+// Authenticate resolves each key id as write does, verifies the assertion
 // under the first enrolled one, and returns its owner. Every refusal is bare
 // Unauthenticated, so a failure reveals nothing about which keys are enrolled.
 func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []byte, assertion *v1.Signature_Assertion) (string, error) {
 	for _, keyID := range keyIDs {
-		var owner, publicKey string
-		err := s.pool.QueryRow(ctx, `SELECT k.user_id, k.public_key FROM user_keys k JOIN users u ON u.id = k.user_id
-			WHERE k.key_id = $1 AND u.email IS NOT NULL`, keyID).Scan(&owner, &publicKey)
+		owner, publicKey, err := enrolledKey(ctx, s.pool, keyID)
 		if kindOf(err) == store.NotFound {
 			continue
 		}
@@ -379,8 +387,7 @@ type signed[C proto.Message] interface {
 // write runs fn with the marshalled record once the signature is callerID's and stands.
 func write[C proto.Message](ctx context.Context, s *Store, op, callerID string, record signed[C], fn func(tx pgx.Tx, doc []byte) error) error {
 	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var owner, publicKey string
-		err := tx.QueryRow(ctx, `SELECT user_id, public_key FROM user_keys WHERE key_id = $1`, record.GetUserSignature().GetKeyId()).Scan(&owner, &publicKey)
+		owner, publicKey, err := enrolledKey(ctx, tx, record.GetUserSignature().GetKeyId())
 		if kindOf(err) == store.NotFound || (err == nil && owner != callerID) {
 			return store.Unauthenticated
 		}
