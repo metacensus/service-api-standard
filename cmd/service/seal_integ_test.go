@@ -3,6 +3,9 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/metacensus/service-api-standard/internal/config"
@@ -133,10 +137,31 @@ func TestRunSeal(t *testing.T) {
 		t.Fatalf("the seal does not verify under the served key: %v", err)
 	}
 
+	authData, err := base64.RawURLEncoding.DecodeString(seal.GetInstitutionalSignature().GetAssertion().GetAuthenticatorData())
+	if err != nil || len(authData) < sha256.Size {
+		t.Fatalf("the seal's authenticator data = %q, err %v", seal.GetInstitutionalSignature().GetAssertion().GetAuthenticatorData(), err)
+	}
+	if want := sha256.Sum256([]byte(cfg.InstitutionRPID)); !bytes.Equal(authData[:sha256.Size], want[:]) {
+		t.Errorf("the seal's rpIdHash is not sha256(%q)", cfg.InstitutionRPID)
+	}
+
 	var results v1.ResultList
 	call(t, ts, runPath(run.GetId(), "/result"), token, nil, http.StatusOK, &results)
 	var stored v1.Result
 	call(t, ts, runPath(run.GetId(), "/result/"+results.GetItems()[0].GetId()), token, nil, http.StatusOK, &stored)
+	// The seal commits to exactly the records the service serves.
+	var served v1.ReviewSetList
+	call(t, ts, runPath(run.GetId(), "/review-set"), token, nil, http.StatusOK, &served)
+	var vocabularies v1.VocabularyList
+	call(t, ts, runPath(run.GetId(), "/vocabulary"), token, nil, http.StatusOK, &vocabularies)
+	wantSet, err := store.RunSealSet(&sealed, []*v1.Result{&stored}, vocabularies.GetItems(), served.GetItems())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(seal.GetContent(), wantSet) {
+		t.Errorf("the seal commits to %v, want the served records' %v", seal.GetContent(), wantSet)
+	}
+
 	// The seal's entry for the result is its digest as stored; a changed result digests otherwise.
 	sealedDigest := func() string {
 		for _, e := range seal.GetContent().GetEntries() {

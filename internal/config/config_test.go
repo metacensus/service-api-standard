@@ -244,6 +244,15 @@ func TestLoad_InstitutionKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	params := pem.EncodeToMemory(&pem.Block{Type: "EC PARAMETERS", Bytes: []byte{0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07}})
+	withParams := filepath.Join(t.TempDir(), "params.pem")
+	if err := os.WriteFile(withParams, append(params, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1})...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onlyParams := filepath.Join(t.TempDir(), "only-params.pem")
+	if err := os.WriteFile(onlyParams, params, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	garbage := filepath.Join(t.TempDir(), "garbage.pem")
 	if err := os.WriteFile(garbage, []byte("not a pem"), 0o600); err != nil {
 		t.Fatal(err)
@@ -258,8 +267,10 @@ func TestLoad_InstitutionKey(t *testing.T) {
 	}{
 		{name: "success - a PKCS#8 file", file: pemFile(t, "PRIVATE KEY", pkcs8), wantKey: true},
 		{name: "success - a SEC1 file", file: pemFile(t, "EC PRIVATE KEY", sec1), wantKey: true},
+		{name: "success - a SEC1 file after an EC PARAMETERS block, as openssl writes it", file: withParams, wantKey: true},
 		{name: "success - no file generates a key", generated: true},
-		{name: "error - a file that is no PEM", file: garbage, wantErr: "INSTITUTION_KEY_FILE: holds no PEM block"},
+		{name: "error - a file that is no PEM", file: garbage, wantErr: "INSTITUTION_KEY_FILE: holds no PEM private key block"},
+		{name: "error - a file of only an EC PARAMETERS block", file: onlyParams, wantErr: "holds no PEM private key block"},
 		{name: "error - a missing file", file: filepath.Join(t.TempDir(), "absent.pem"), wantErr: "INSTITUTION_KEY_FILE: open"},
 		{name: "error - a PEM block of another type", file: pemFile(t, "PUBLIC KEY", pkcs8), wantErr: "neither PRIVATE KEY (PKCS#8) nor EC PRIVATE KEY (SEC1)"},
 		{name: "error - a PKCS#8 body under a SEC1 label", file: pemFile(t, "EC PRIVATE KEY", pkcs8), wantErr: "not a SEC1 key"},

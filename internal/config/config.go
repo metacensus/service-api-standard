@@ -194,15 +194,22 @@ func isOrigin(s string) bool {
 	return err == nil && u.Scheme+"://"+u.Host == s && u.Hostname() != ""
 }
 
-// readInstitutionKey reads a P-256 private key from a PEM file, PKCS#8 or SEC1.
+// readInstitutionKey reads a P-256 private key from a PEM file, PKCS#8 or SEC1,
+// after any EC PARAMETERS block.
 func readInstitutionKey(path string) (*ecdsa.PrivateKey, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // the operator names the key file
 	if err != nil {
 		return nil, err
 	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return nil, errors.New("holds no PEM block")
+	// openssl ecparam -genkey writes an EC PARAMETERS block before the key.
+	var block *pem.Block
+	for rest := raw; ; {
+		if block, rest = pem.Decode(rest); block == nil {
+			return nil, errors.New("holds no PEM private key block")
+		}
+		if block.Type != "EC PARAMETERS" {
+			break
+		}
 	}
 	var key *ecdsa.PrivateKey
 	switch block.Type {

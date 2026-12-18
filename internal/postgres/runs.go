@@ -12,7 +12,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Runs is store.Runs over Postgres: a table per record, each row written once.
+// Runs is store.Runs over Postgres: a table per record, each row written once
+// but a run's, which CompleteRun writes again when it stores the run's seal.
 type Runs struct {
 	pool *pgxpool.Pool
 }
