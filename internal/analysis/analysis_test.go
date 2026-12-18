@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -269,7 +270,10 @@ func TestCreateAnalysis(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			fa, rn := &analyses{postErr: tc.postErr}, &runner{err: tc.startErr}
-			cfg := Config{Store: fakeStore{}, Analyses: fa, Worker: tc.worker, Runner: rn, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+			// Each reading of the clock is a minute later than the last.
+			clock := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+			cfg := Config{Store: fakeStore{}, Analyses: fa, Worker: tc.worker, Runner: rn, Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+				Now: func() time.Time { clock = clock.Add(time.Minute); return clock }}
 			if tc.noRunner {
 				cfg.Runner = nil
 			}
@@ -288,6 +292,9 @@ func TestCreateAnalysis(t *testing.T) {
 				record.GetUserId() != member || record.GetSandbox() != py || record.GetSpecRevision() != tc.req.GetSpecRevision() || record.GetRecorded() == nil {
 				t.Errorf("stored %v bound to %q, want a Running analysis in %s by %s, bound to %s", record, fa.runner, py, member, worker)
 			}
+			if record.GetStarted() == nil || !record.GetStarted().AsTime().Equal(record.GetRecorded().AsTime()) {
+				t.Errorf("started %v, want recorded %v", record.GetStarted(), record.GetRecorded())
+			}
 			if len(rn.started) != 1 || rn.started[0] != record {
 				t.Errorf("started %v, want the stored analysis", rn.started)
 			}
@@ -298,8 +305,12 @@ func TestCreateAnalysis(t *testing.T) {
 				return
 			}
 			if len(fa.updated) != 1 || fa.updater != worker || fa.updated[0].GetId() != record.GetId() ||
-				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the stats worker could not be started" {
+				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the stats worker could not be started" ||
+				fa.updated[0].GetRecorded().AsTime().Equal(record.GetRecorded().AsTime()) {
 				t.Errorf("updated %v as %q, want the analysis Failed, by %s", fa.updated, fa.updater, worker)
+			}
+			if got := fa.updated[0].GetStarted(); !got.AsTime().Equal(record.GetStarted().AsTime()) {
+				t.Errorf("updated started %v, want %v kept", got, record.GetStarted())
 			}
 			if !strings.Contains(logs.String(), "analysis_unstarted") || strings.Contains(logs.String(), "post_error") != (tc.postErr != nil) {
 				t.Errorf("logged %s, want analysis_unstarted, with a post_error only when the post failed", logs.String())

@@ -155,9 +155,11 @@ func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateReque
 	if r.cfg.Worker == "" || r.cfg.Runner == nil || !r.cfg.Runner.Runs(sandbox) {
 		return nil, unavailable("no runner for analyses in this sandbox is configured")
 	}
+	now := r.cfg.Now()
 	record := &v1.Analysis{
 		Id:             store.NewID(store.AnalysisID),
-		Recorded:       timestamppb.New(r.cfg.Now()),
+		Recorded:       timestamppb.New(now),
+		Started:        timestamppb.New(now),
 		TopicId:        req.GetTopicId(),
 		AnalysisSpecId: req.GetAnalysisSpecId(),
 		SpecRevision:   req.GetSpecRevision(),
