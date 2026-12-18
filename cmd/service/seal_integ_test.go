@@ -1,0 +1,172 @@
+//go:build integration
+
+package main
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/signing"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/metacensus/service-api-standard/internal/config"
+	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+	"github.com/metacensus/service-api-standard/internal/server"
+	"github.com/metacensus/service-api-standard/internal/signtest"
+)
+
+func digest(hex string) string { return "sha256:" + strings.Repeat(hex, 64) }
+
+// A finished run is sealed with the key the service serves, a change to any
+// record of it fails that record's entry, and a run still open is not sealed.
+// The configuration is the one a deployment without INSTITUTION_KEY_FILE loads, so the
+// key is the one made at start.
+func TestRunSeal(t *testing.T) {
+	cfg, err := config.Load(func(key string) string {
+		return map[string]string{"DATABASE_URL": "postgres://unused", "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"}[key]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ncbi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "efetch.fcgi") {
+			_, _ = io.WriteString(w, efetch)
+			return
+		}
+		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
+	}))
+	t.Cleanup(ncbi.Close)
+	svc := serviceConfig(pgtest.Fresh(t), cfg, ncbi.URL, "http://doi.invalid")
+	ts := httptest.NewServer(server.New(0, api(svc, "", "", nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@seal.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{
+		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+	}, http.StatusOK, &session)
+	token := session.GetToken()
+
+	topic := &v1.Topic{Name: "DPYD"}
+	interp, sig = me.Sign(topic)
+	var held v1.TopicSigned
+	call(t, ts, "/topic", token, &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}, http.StatusOK, &held)
+	var pub v1.Publication
+	call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
+	paper := &v1.Paper{TopicId: held.GetId(), PublicationId: pub.GetId()}
+	interp, sig = me.Sign(paper)
+	var heldPaper v1.PaperSigned
+	call(t, ts, "/topic/"+held.GetId()+"/paper", token, &v1.PaperCreateRequest{TopicId: held.GetId(), Content: paper, Interpretation: interp, UserSignature: sig}, http.StatusOK, &heldPaper)
+
+	topicID, paperID := held.GetId(), heldPaper.GetId()
+	runPath := func(runID, rest string) string { return "/topic/" + topicID + "/run/" + url.PathEscape(runID) + rest }
+	var run v1.Run
+	call(t, ts, "/topic/"+topicID+"/run", token, &v1.RunCreateRequest{
+		TopicId: topicID, Name: "seal-r1",
+		Engine: &v1.RunEngine{Name: "engine", Version: "abc123", SourceSha256: digest("a")},
+		Roles:  []*v1.RunRole{{Name: "extractor", Model: &v1.Model{Provider: "anthropic", Name: "m"}, PromptSha256: digest("b")}},
+		Papers: []*v1.RunPaper{{PaperId: paperID, InputSha256: digest("c"), Outcome: v1.RunPaper_Extracted}},
+		Frames: []*v1.RunFrame{{Version: "s001", Sha256: digest("f"), Entities: []*v1.RunFrame_Entity{{
+			Name: "batch", Key: []string{"label"},
+			Fields: []*v1.RunFrame_Field{{Name: "label", Type: "string"}, {Name: "material", Type: "string", Vocabulary: "batch.material"}},
+		}}}},
+	}, http.StatusOK, &run)
+	call(t, ts, runPath(run.GetId(), "/vocabulary"), token, &v1.VocabularyCreateRequest{
+		TopicId: topicID, RunId: run.GetId(), Name: "batch.material", Version: "v001", Sha256: digest("7"),
+		Entries: []*v1.VocabularyEntry{{Id: "foil", Label: "Metal foil", Status: v1.VocabularyEntry_Active}},
+	}, http.StatusOK, &v1.Vocabulary{})
+	var result v1.Result
+	call(t, ts, runPath(run.GetId(), "/result"), token, &v1.ResultCreateRequest{
+		TopicId: topicID, RunId: run.GetId(), PaperId: paperID, SchemaVersion: "s001",
+		Evidence: []*v1.ResultEvidence{{Key: "counts", Kind: v1.ResultEvidence_Quote, Text: "Batch A, AL-10"}},
+		Rows: []*v1.ResultRow{{Entity: "batch", Key: "batch/1", Cells: []*v1.ResultCell{
+			{Field: "label", Values: []*v1.Value{{Kind: v1.Value_Text, Text: "A"}}, EvidenceKeys: []string{"counts"}},
+			{Field: "material", Values: []*v1.Value{{Kind: v1.Value_Term, Term: &v1.ValueTerm{Vocabulary: "batch.material", Id: "foil", Printed: "AL-10"}}}, EvidenceKeys: []string{"counts"}},
+		}}},
+	}, http.StatusOK, &result)
+	call(t, ts, runPath(run.GetId(), "/review-set"), token, &v1.ReviewSetCreateRequest{TopicId: topicID, RunId: run.GetId(), PaperId: paperID, ReviewItems: []*v1.ReviewItem{
+		{Key: `["value","batch/1","label"]`, Kind: "value", Covers: []*v1.ReviewItem_Claim{{RowKey: "batch/1", Field: "label"}}},
+	}}, http.StatusOK, &v1.ReviewSet{})
+
+	var open v1.Run
+	call(t, ts, runPath(run.GetId(), ""), token, nil, http.StatusOK, &open)
+	if open.GetSeal() != nil {
+		t.Fatalf("a run with no run-wide review set holds a seal: %v", open.GetSeal())
+	}
+	call(t, ts, runPath(run.GetId(), "/review-set"), token, &v1.ReviewSetCreateRequest{TopicId: topicID, RunId: run.GetId(), ReviewItems: []*v1.ReviewItem{
+		{Key: `["vocabEntry","material","foil"]`, Kind: "vocabEntry", Covers: []*v1.ReviewItem_Claim{{RowKey: "batch/1", Field: "material"}}},
+	}}, http.StatusOK, &v1.ReviewSet{})
+
+	var sealed v1.Run
+	call(t, ts, runPath(run.GetId(), ""), token, nil, http.StatusOK, &sealed)
+	seal := sealed.GetSeal()
+	if seal == nil {
+		t.Fatal("a finished run holds no seal")
+	}
+	var listed v1.RunList
+	call(t, ts, "/topic/"+topicID+"/run", token, nil, http.StatusOK, &listed)
+	if len(listed.GetItems()) != 1 || !proto.Equal(listed.GetItems()[0].GetSeal(), seal) {
+		t.Errorf("ListRuns = %v, want the sealed run", &listed)
+	}
+
+	var keys v1.InstitutionKeyList
+	call(t, ts, "/institution/key", "", nil, http.StatusOK, &keys)
+	if len(keys.GetItems()) != 1 {
+		t.Fatalf("ListInstitutionKeys = %v, want the one key", &keys)
+	}
+	pubKey, err := signing.DecodePublicKey(keys.GetItems()[0].GetPublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.GetItems()[0].GetKeyId() != seal.GetInstitutionalSignature().GetKeyId() {
+		t.Errorf("served key %s, the seal names %s", keys.GetItems()[0].GetKeyId(), seal.GetInstitutionalSignature().GetKeyId())
+	}
+	if err := signing.VerifyUser(pubKey, seal.GetContent(), seal.GetInterpretation(), seal.GetInstitutionalSignature(), signing.SealPolicy()); err != nil {
+		t.Fatalf("the seal does not verify under the served key: %v", err)
+	}
+
+	var results v1.ResultList
+	call(t, ts, runPath(run.GetId(), "/result"), token, nil, http.StatusOK, &results)
+	var stored v1.Result
+	call(t, ts, runPath(run.GetId(), "/result/"+results.GetItems()[0].GetId()), token, nil, http.StatusOK, &stored)
+	// The seal's entry for the result is its digest as stored; a changed result digests otherwise.
+	sealedDigest := func() string {
+		for _, e := range seal.GetContent().GetEntries() {
+			if e.GetContentType() == string(stored.ProtoReflect().Descriptor().FullName()) && e.GetId() == stored.GetId() {
+				return e.GetSha256()
+			}
+		}
+		t.Fatalf("the seal holds no entry for result %s", stored.GetId())
+		return ""
+	}()
+	digestOf := func(r *v1.Result) string {
+		leaf, err := signing.Leaf(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leaf
+	}
+	if got := digestOf(&stored); got != sealedDigest {
+		t.Errorf("the stored result digests to %s, its entry holds %s", got, sealedDigest)
+	}
+	changed := proto.Clone(&stored).(*v1.Result)
+	changed.Rows[0].Cells[0].Values[0].Text = "B"
+	if got := digestOf(changed); got == sealedDigest {
+		t.Errorf("a changed result still digests to its sealed entry %s", sealedDigest)
+	}
+
+	t.Run("error - a run already finished takes no run-wide set again", func(t *testing.T) {
+		call(t, ts, runPath(run.GetId(), "/review-set"), token, &v1.ReviewSetCreateRequest{TopicId: topicID, RunId: run.GetId(), ReviewItems: []*v1.ReviewItem{
+			{Key: `["vocabEntry","material","other"]`, Kind: "vocabEntry"},
+		}}, http.StatusConflict, nil)
+	})
+
+}
