@@ -161,6 +161,10 @@ func Load(getenv func(string) string) (*Config, error) {
 	var key *ecdsa.PrivateKey
 	generated := false
 	rpID := strings.TrimSpace(getenv("INSTITUTION_RP_ID"))
+	if strings.ContainsAny(rpID, "/:") {
+		problems = append(problems, fmt.Sprintf("INSTITUTION_RP_ID must be a host, with no scheme, port or path (got %q)", rpID))
+		rpID = ""
+	}
 	if path := strings.TrimSpace(getenv("INSTITUTION_KEY_FILE")); path != "" {
 		k, err := readInstitutionKey(path)
 		if err != nil {

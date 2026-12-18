@@ -326,6 +326,9 @@ func TestLoad_InstitutionRPID(t *testing.T) {
 		{name: "success - a key made at start falls back", want: "localhost"},
 		{name: "success - a key made at start takes the explicit host", env: map[string]string{"INSTITUTION_RP_ID": " api.example "}, want: "api.example"},
 		{name: "success - a key file takes the explicit host", env: map[string]string{"INSTITUTION_KEY_FILE": file, "INSTITUTION_RP_ID": "api.example"}, want: "api.example"},
+		{name: "error - a host with a scheme", env: map[string]string{"INSTITUTION_RP_ID": "https://api.example"}, wantErr: "INSTITUTION_RP_ID must be a host"},
+		{name: "error - a host with a port", env: map[string]string{"INSTITUTION_RP_ID": "api.example:8443"}, wantErr: "INSTITUTION_RP_ID must be a host"},
+		{name: "error - a host with a path", env: map[string]string{"INSTITUTION_RP_ID": "api.example/v1"}, wantErr: "INSTITUTION_RP_ID must be a host"},
 		{name: "error - a key file with no host", env: map[string]string{"INSTITUTION_KEY_FILE": file}, wantErr: "INSTITUTION_RP_ID is required with INSTITUTION_KEY_FILE"},
 	}
 	for _, tt := range tests {
