@@ -22,6 +22,9 @@ import (
 
 const defaultPort = 3001
 
+// generatedRPID binds the seals of a key made at start when INSTITUTION_RP_ID is unset; they are throwaway.
+const generatedRPID = "localhost"
+
 type Config struct {
 	Port int
 	// DatabaseURL is a secret: it carries the Postgres password.
@@ -157,24 +160,27 @@ func Load(getenv func(string) string) (*Config, error) {
 
 	var key *ecdsa.PrivateKey
 	generated := false
+	rpID := strings.TrimSpace(getenv("INSTITUTION_RP_ID"))
 	if path := strings.TrimSpace(getenv("INSTITUTION_KEY_FILE")); path != "" {
 		k, err := readInstitutionKey(path)
 		if err != nil {
 			problems = append(problems, "INSTITUTION_KEY_FILE: "+err.Error())
 		}
 		key = k
+		if rpID == "" {
+			problems = append(problems, "INSTITUTION_RP_ID is required with INSTITUTION_KEY_FILE: the API's host, which each seal binds")
+		}
 	} else if k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 		problems = append(problems, "generating the institution key: "+err.Error())
 	} else {
 		key, generated = k, true
+		if rpID == "" {
+			rpID = generatedRPID
+		}
 	}
 
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
-	}
-	rpID := ""
-	if u, err := url.Parse(origins[0]); err == nil {
-		rpID = u.Hostname()
 	}
 	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }

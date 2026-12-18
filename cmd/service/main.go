@@ -66,7 +66,7 @@ func run(logger *slog.Logger) int {
 	}
 	if cfg.InstitutionKeyGenerated {
 		logger.Warn("INSTITUTION_KEY_FILE is unset: the institution key was made at start, so seals will not verify after a restart",
-			slog.String("event", "institution_key_generated"))
+			slog.String("event", "institution_key_generated"), slog.String("rp_id", cfg.InstitutionRPID))
 	}
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
 	if cfg.ReviewSeed != "" {

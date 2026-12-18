@@ -268,8 +268,11 @@ func TestLoad_InstitutionKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Load(func(key string) string {
-				if key == "INSTITUTION_KEY_FILE" {
+				switch key {
+				case "INSTITUTION_KEY_FILE":
 					return tt.file
+				case "INSTITUTION_RP_ID":
+					return "api.example"
 				}
 				return valid[key]
 			})
@@ -293,16 +296,47 @@ func TestLoad_InstitutionKey(t *testing.T) {
 }
 
 func TestLoad_InstitutionRPID(t *testing.T) {
-	got, err := Load(func(key string) string {
-		if key == "ALLOWED_ORIGINS" {
-			return "https://app.example:8443,http://localhost:5173"
-		}
-		return valid[key]
-	})
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.InstitutionRPID != "app.example" {
-		t.Errorf("InstitutionRPID = %q, want the first origin's host, app.example", got.InstitutionRPID)
+	der, err := x509.MarshalPKCS8PrivateKey(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := pemFile(t, "PRIVATE KEY", der)
+
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    string
+		wantErr string
+	}{
+		{name: "success - a key made at start falls back", want: "localhost"},
+		{name: "success - a key made at start takes the explicit host", env: map[string]string{"INSTITUTION_RP_ID": " api.example "}, want: "api.example"},
+		{name: "success - a key file takes the explicit host", env: map[string]string{"INSTITUTION_KEY_FILE": file, "INSTITUTION_RP_ID": "api.example"}, want: "api.example"},
+		{name: "error - a key file with no host", env: map[string]string{"INSTITUTION_KEY_FILE": file}, wantErr: "INSTITUTION_RP_ID is required with INSTITUTION_KEY_FILE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(func(key string) string {
+				if v, ok := tt.env[key]; ok {
+					return v
+				}
+				return valid[key]
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.InstitutionRPID != tt.want {
+				t.Errorf("InstitutionRPID = %q, want %q", got.InstitutionRPID, tt.want)
+			}
+		})
 	}
 }
