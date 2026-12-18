@@ -33,6 +33,7 @@ var SessionWorkflows = map[v1.AnalysisSandbox_Kind]string{
 // lacks runs no Analysis.
 var AnalysisWorkflows = map[v1.AnalysisSandbox_Kind]string{
 	v1.AnalysisSandbox_StatsPython: "AnalyzeTopicPython",
+	v1.AnalysisSandbox_StatsR:      "AnalyzeTopicR",
 }
 
 // SessionWorkflowID is a spec's session workflow's id.
