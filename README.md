@@ -1,6 +1,6 @@
 # service-api-standard
 
-The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https://github.com/metacensus/library-api)'s persistence ports, `store.Store` for the records members sign, `store.Unsigned` for the rest, `store.Protocols` for topics' protocols, `store.Reviews` for their evidence questions and reviews, `store.Runs` for the results of extraction runs over their papers, `store.Analyses` for members' analyses, and `store.Bytes` for the bytes of the files members upload, and serves them through that module's shared server, `go/service`. Its sibling, `service-api-chain`, serves the same contract over Hyperledger Fabric.
+The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https://github.com/metacensus/library-api)'s persistence ports, `store.Store` for the records members sign, `store.Unsigned` for the rest, `store.Protocols` for topics' protocols, `store.Reviews` for their evidence questions and reviews, `store.Runs` for the results of extraction runs over their papers, `store.Analyses` for members' analyses, `store.DeviceLinks` for the short-lived links that enrol a new device, and `store.Bytes` for the bytes of the files members upload, and serves them through that module's shared server, `go/service`. Its sibling, `service-api-chain`, serves the same contract over Hyperledger Fabric.
 
 `go/service` owns the handlers, the auth flow and the status codes, including a spec's conversation with its agent, but for `CreateAnalysis`, which starts the stats workers, and the wake of the spec's agent after a member's message, which `internal/analysis` serves; this repository owns persistence, configuration, migrations, the process that serves the handlers, and the image. Design decisions are in [AGENTS.md](AGENTS.md).
 
@@ -14,7 +14,8 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | — | Required. A Postgres connection string; it carries the password. |
-| `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. |
+| `MIGRATION_DATABASE_URL` | — | Optional. A Postgres connection string, with its password, for the role that owns the schema. Set, the migrations run over it at boot on a pool that closes before the service serves over `DATABASE_URL`, whose role then needs no DDL rights; unset, they run over `DATABASE_URL`. |
+| `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. A read verifies a stored signature against this list too, so a list only grows: removing an origin makes the records signed from it fail to read. |
 | `TRUSTED_PROXY_HOPS` | — | Required, at least 1. How many proxies in front append to `X-Forwarded-For`; Login and SignUp rate-limit on the entry that many from the right, the caller's address. |
 | `RATE_LIMIT_DISABLED` | `false` | `true` turns off Login's and SignUp's rate limits, whose rates are library-api's `service.RateLimits` defaults. |
 | `EVERY_USER_MEMBER` | `false` | `true` makes every enrolled user a member of every topic, so every route gated on topic membership (protocols, reviews, runs and analyses, writes included) admits any signed-in user and `ListTopics?memberId=` lists every topic; by default only a topic's author is a member. For staging only: production must never set it. Logged as a warning at start. It comes out when membership is recorded ([metacensus/library-api#132](https://github.com/metacensus/library-api/issues/132)). |

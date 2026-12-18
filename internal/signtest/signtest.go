@@ -60,3 +60,15 @@ func (p *Participant) Sign(content proto.Message) (*v1.Interpretation, *v1.Signa
 	}
 	return interp, &v1.Signature{KeyId: p.KeyID, Time: at, Assertion: assertion}
 }
+
+// Login returns the assertion a login over challenge carries: a webauthn.get
+// by this key, user-verified, for the participant's relying party.
+func (p *Participant) Login(challenge []byte) *v1.Signature_Assertion {
+	p.t.Helper()
+	authData := signing.AuthenticatorData(p.rpID, signing.FlagUP|signing.FlagUV)
+	assertion, err := signing.Assert(p.key, challenge, authData, signing.ClientData{Type: signing.TypeGet, Origin: p.origin})
+	if err != nil {
+		p.t.Fatalf("assert: %v", err)
+	}
+	return assertion
+}

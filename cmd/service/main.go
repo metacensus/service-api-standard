@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -52,7 +53,7 @@ func run(logger *slog.Logger) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	pool, err := openDatabase(ctx, cfg.DatabaseURL)
+	pool, err := openDatabase(ctx, cfg)
 	if err != nil {
 		logger.Error("refusing to start", slog.String("error", err.Error()))
 		return 1
@@ -139,23 +140,27 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
 	now, refreshTTL := time.Now, auth.DefaultRefreshTTL
+	policy := signing.ParticipantPolicy(cfg.AllowedOrigins...)
 	return service.Config{
 		// Built here rather than defaulted by service.New, so the analysis
-		// routes mounted beside go/service's resolve the same sessions; from
+		// routes mounted beside go/service's resolve the same sessions, and so
+		// every replica spends the same challenges; from
 		// the clock and lifetime go/service is given, so the two cannot
 		// diverge.
-		Sessions:   postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
-		Now:        now,
-		RefreshTTL: refreshTTL,
-		Store:      postgres.New(pool, signing.ParticipantPolicy(cfg.AllowedOrigins...), storeOptions(cfg)...),
-		Unsigned:   postgres.NewUnsigned(pool),
-		Bytes:      postgres.NewBytes(pool),
-		Protocols:  postgres.NewProtocols(pool),
-		Reviews:    postgres.NewReviews(pool),
-		Runs:       postgres.NewRuns(pool),
-		Analyses:   postgres.NewAnalyses(pool),
-		Resolver:   service.Resolvers{provider, doiProvider},
-		Searcher:   provider,
+		Sessions:    postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
+		Challenges:  postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
+		Now:         now,
+		RefreshTTL:  refreshTTL,
+		Store:       postgres.New(pool, policy, storeOptions(cfg)...),
+		Unsigned:    postgres.NewUnsigned(pool),
+		Bytes:       postgres.NewBytes(pool),
+		Protocols:   postgres.NewProtocols(pool),
+		Reviews:     postgres.NewReviews(pool),
+		Runs:        postgres.NewRuns(pool),
+		Analyses:    postgres.NewAnalyses(pool),
+		DeviceLinks: postgres.NewDeviceLinks(pool, policy, postgres.DeviceLinksConfig{Now: now}),
+		Resolver:    service.Resolvers{provider, doiProvider},
+		Searcher:    provider,
 		RateLimits: service.RateLimits{
 			Disabled:         cfg.RateLimitDisabled,
 			TrustedProxyHops: cfg.TrustedProxyHops,
@@ -201,20 +206,38 @@ func storeOptions(cfg *config.Config) []postgres.Option {
 	return nil
 }
 
-func openDatabase(ctx context.Context, url string) (*pgxpool.Pool, error) {
+// openDatabase migrates, then opens the pool the service serves over. With
+// MigrationURL set the migrations run over a pool of their own, closed before
+// serving; otherwise they run over the serving pool.
+func openDatabase(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
 	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
 	defer cancel()
 
-	pool, err := pgxpool.New(ctx, url)
-	if err != nil {
-		return nil, err
+	if cfg.MigrationURL != "" {
+		migrator, err := pgxpool.New(ctx, cfg.MigrationURL)
+		if err != nil {
+			return nil, fmt.Errorf("migration database: %w", err)
+		}
+		err = migrator.Ping(ctx)
+		if err == nil {
+			err = postgres.Migrate(ctx, migrator)
+		}
+		migrator.Close()
+		if err != nil {
+			return nil, fmt.Errorf("migration database: %w", err)
+		}
 	}
-	if err = pool.Ping(ctx); err == nil {
+
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	if err = pool.Ping(ctx); err == nil && cfg.MigrationURL == "" {
 		err = postgres.Migrate(ctx, pool)
 	}
 	if err != nil {
 		pool.Close()
-		return nil, err
+		return nil, fmt.Errorf("database: %w", err)
 	}
 	return pool, nil
 }

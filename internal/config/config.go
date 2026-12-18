@@ -18,7 +18,11 @@ const defaultPort = 3001
 type Config struct {
 	Port int
 	// DatabaseURL is a secret: it carries the Postgres password.
-	DatabaseURL    string
+	DatabaseURL string
+	// MigrationURL is a secret and optional: a connection string for the role
+	// that owns the schema. When set, the migrations run over it at boot and
+	// the service then serves over DatabaseURL.
+	MigrationURL   string
 	AllowedOrigins []string
 	// NCBIAPIKey is optional and a secret; without it PubMed answers at NCBI's unkeyed rate.
 	NCBIAPIKey string
@@ -138,7 +142,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 // serviceAccount is a Kubernetes service account's username: a namespace and

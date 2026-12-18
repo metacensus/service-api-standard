@@ -4,11 +4,13 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/signing"
@@ -85,7 +87,12 @@ func alter(t *testing.T, s store.Store, record proto.Message) func() {
 // returns what puts the original back.
 func rewrite(t *testing.T, record proto.Message, change func(doc []byte) []byte) func() {
 	t.Helper()
-	pool := pgtest.Shared(t)
+	return rewriteIn(t, pgtest.Shared(t), record, change)
+}
+
+// rewriteIn is rewrite over pool.
+func rewriteIn(t *testing.T, pool *pgxpool.Pool, record proto.Message, change func(doc []byte) []byte) func() {
+	t.Helper()
 	table, where, args, err := postgres.Held(record)
 	if err != nil || table == "" {
 		t.Fatalf("no row of %T: %v", record, err)
@@ -161,6 +168,16 @@ func TestAnalyses_Conformance(t *testing.T) {
 	})
 }
 
+func TestDeviceLinks_Conformance(t *testing.T) {
+	storetest.RunDeviceLinks(t, storetest.DeviceLinksHarness{
+		Open: func(t *testing.T) store.DeviceLinks {
+			return postgres.NewDeviceLinks(pgtest.Shared(t), policy, postgres.DeviceLinksConfig{})
+		},
+		Signatures: storetest.Hard,
+		Concurrent: true,
+	})
+}
+
 func TestStore_ListsEmpty(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
@@ -204,31 +221,219 @@ func TestStore_NulInContent(t *testing.T) {
 	}
 }
 
-// A removed user's email no longer enrolls a credential and can be enrolled again.
+// A removed user's key no longer logs in, and its email can be enrolled again.
 func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
 
-	enroll := func() *v1.UserSigned {
+	enroll := func() (*v1.UserSigned, *signtest.Participant) {
 		me := signtest.New(t, storetest.RPID, storetest.Origin)
 		user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
 		user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 		if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 			t.Fatalf("EnrollUser: %v", err)
 		}
-		return user
+		return user, me
 	}
-	first := enroll()
+	login := func(me *signtest.Participant) (string, error) {
+		challenge := []byte("a challenge")
+		return s.Authenticate(ctx, []string{me.KeyID}, challenge, me.Login(challenge))
+	}
+	first, firstKey := enroll()
+	if id, err := login(firstKey); err != nil || id != first.GetId() {
+		t.Fatalf("Authenticate before removal = %q, %v, want %q", id, err, first.GetId())
+	}
 	removal := &v1.Removal{UserId: first.GetId(), Recorded: timestamppb.Now()}
 	if err := s.RemoveContent(ctx, first, removal); err != nil {
 		t.Fatalf("RemoveContent: %v", err)
 	}
-	if _, _, err := s.Credential(ctx, "u@example.test"); store.KindOf(err) != store.Unauthenticated {
-		t.Errorf("Credential = %v, want Unauthenticated", err)
+	if _, err := login(firstKey); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("Authenticate after removal = %v, want Unauthenticated", err)
 	}
-	second := enroll()
-	if id, _, err := s.Credential(ctx, "u@example.test"); err != nil || id != second.GetId() {
-		t.Errorf("Credential = %q, %v, want %q", id, err, second.GetId())
+	second, secondKey := enroll()
+	if id, err := login(secondKey); err != nil || id != second.GetId() {
+		t.Errorf("Authenticate as the re-enrolled user = %q, %v, want %q", id, err, second.GetId())
+	}
+}
+
+// A removed user's key signs no write, an enrollment of a further key included.
+func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
+	s := postgres.New(pgtest.Fresh(t), policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	newTopic := func() *v1.TopicSigned {
+		topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+		topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+		return topic
+	}
+	if err := s.CreateTopic(ctx, user.GetId(), newTopic()); err != nil {
+		t.Fatalf("CreateTopic before removal: %v", err)
+	}
+	if err := s.RemoveContent(ctx, user, &v1.Removal{UserId: user.GetId(), Recorded: timestamppb.Now()}); err != nil {
+		t.Fatalf("RemoveContent: %v", err)
+	}
+
+	if err := s.CreateTopic(ctx, user.GetId(), newTopic()); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("CreateTopic = %v, want Unauthenticated", err)
+	}
+
+	other := signtest.New(t, storetest.RPID, storetest.Origin)
+	key := &v1.KeySigned{Id: store.NewID(store.KeyID), Content: &v1.Key{UserId: user.GetId(), PublicKey: other.PublicKey}}
+	key.Interpretation, key.UserSignature = me.Sign(key.GetContent())
+	_, possession := other.Sign(key.GetContent())
+	if err := s.EnrollKey(ctx, user.GetId(), key, possession); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("EnrollKey = %v, want Unauthenticated", err)
+	}
+}
+
+// A row rewritten with its content and the challenge its assertion carries
+// together still holds a digest the content yields; its assertion, signed over
+// the original, does not verify, and no read returns it.
+func TestStore_ReadRefusesRewrittenRecord(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+	if err := s.CreateTopic(ctx, user.GetId(), topic); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	if _, err := s.GetTopic(ctx, topic.GetId()); err != nil {
+		t.Fatalf("GetTopic before the rewrite: %v", err)
+	}
+
+	rewriteIn(t, pool, topic, func(doc []byte) []byte {
+		stored := &v1.TopicSigned{}
+		if err := contract.Unmarshal(doc, stored); err != nil {
+			t.Fatal(err)
+		}
+		stored.Content.Name = "another topic"
+		digest, err := store.Digest(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cdj, err := base64.RawURLEncoding.DecodeString(stored.GetUserSignature().GetAssertion().GetClientDataJson())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cd map[string]any
+		if err := json.Unmarshal(cdj, &cd); err != nil {
+			t.Fatal(err)
+		}
+		cd["challenge"] = base64.RawURLEncoding.EncodeToString(digest)
+		if cdj, err = json.Marshal(cd); err != nil {
+			t.Fatal(err)
+		}
+		stored.UserSignature.Assertion.ClientDataJson = base64.RawURLEncoding.EncodeToString(cdj)
+		out, err := contract.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	})
+
+	if _, err := s.GetTopic(ctx, topic.GetId()); err == nil {
+		t.Error("GetTopic of a rewritten record succeeded")
+	}
+	if _, err := s.ListTopics(ctx); err == nil {
+		t.Error("ListTopics over a rewritten record succeeded")
+	}
+}
+
+// A record whose content was removed verifies over its kept digest, and its
+// signer's removal does not stop it.
+func TestStore_RemovedRecordsVerifyOverKeptDigest(t *testing.T) {
+	s := postgres.New(pgtest.Fresh(t), policy)
+	ctx := context.Background()
+	me := signtest.New(t, storetest.RPID, storetest.Origin)
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
+	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
+		t.Fatalf("EnrollUser: %v", err)
+	}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
+	if err := s.CreateTopic(ctx, user.GetId(), topic); err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	removal := &v1.Removal{UserId: user.GetId(), Recorded: timestamppb.Now()}
+	for _, record := range []proto.Message{topic, user} {
+		if err := s.RemoveContent(ctx, record, removal); err != nil {
+			t.Fatalf("RemoveContent of %T: %v", record, err)
+		}
+	}
+
+	if got, err := s.GetTopic(ctx, topic.GetId()); err != nil || got.GetRemoval() == nil {
+		t.Errorf("GetTopic = %v, %v, want the removed topic", got, err)
+	}
+	if got, err := s.GetUser(ctx, user.GetId()); err != nil || got.GetRemoval() == nil {
+		t.Errorf("GetUser = %v, %v, want the removed user", got, err)
+	}
+	if _, err := s.ListTopics(ctx); err != nil {
+		t.Errorf("ListTopics: %v", err)
+	}
+}
+
+// A removed record whose kept assertion no longer verifies is refused on read.
+func TestStore_ReadRefusesRemovedRecordWithBadAssertion(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	s := postgres.New(pool, policy)
+	ctx := context.Background()
+	me := enroll(t, s, "u@example.test")
+	topic := topicBy(t, s, me)
+	if err := s.RemoveContent(ctx, topic, &v1.Removal{UserId: me.id, Recorded: timestamppb.Now()}); err != nil {
+		t.Fatalf("RemoveContent: %v", err)
+	}
+	if _, err := s.GetTopic(ctx, topic.GetId()); err != nil {
+		t.Fatalf("GetTopic before the rewrite: %v", err)
+	}
+
+	change := func(edit func(*v1.TopicSigned)) func() {
+		t.Helper()
+		return rewriteIn(t, pool, topic, func(doc []byte) []byte {
+			stored := &v1.TopicSigned{}
+			if err := contract.Unmarshal(doc, stored); err != nil {
+				t.Fatal(err)
+			}
+			edit(stored)
+			out, err := contract.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		})
+	}
+	for name, edit := range map[string]func(*v1.TopicSigned){
+		"signature": func(r *v1.TopicSigned) {
+			der, err := base64.RawURLEncoding.DecodeString(r.GetUserSignature().GetAssertion().GetSignature())
+			if err != nil {
+				t.Fatal(err)
+			}
+			der[len(der)-1] ^= 1 // still base64url once encoded, so the read fails at the ECDSA check
+			r.UserSignature.Assertion.Signature = base64.RawURLEncoding.EncodeToString(der)
+		},
+		"spec":        func(r *v1.TopicSigned) { r.Interpretation.Spec = "other" },
+		"contentType": func(r *v1.TopicSigned) { r.Interpretation.ContentType = "metacensus.v1.Other" },
+	} {
+		restore := change(edit)
+		if _, err := s.GetTopic(ctx, topic.GetId()); err == nil {
+			t.Errorf("GetTopic with a removed record's %s changed succeeded", name)
+		}
+		if _, err := s.ListTopics(ctx); err == nil {
+			t.Errorf("ListTopics with a removed record's %s changed succeeded", name)
+		}
+		restore()
 	}
 }
 
