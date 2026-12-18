@@ -168,6 +168,16 @@ func TestAnalyses_Conformance(t *testing.T) {
 	})
 }
 
+func TestDeviceLinks_Conformance(t *testing.T) {
+	storetest.RunDeviceLinks(t, storetest.DeviceLinksHarness{
+		Open: func(t *testing.T) store.DeviceLinks {
+			return postgres.NewDeviceLinks(pgtest.Shared(t), policy, postgres.DeviceLinksConfig{})
+		},
+		Signatures: storetest.Hard,
+		Concurrent: true,
+	})
+}
+
 func TestStore_ListsEmpty(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
