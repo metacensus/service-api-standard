@@ -306,8 +306,11 @@ func TestCreateAnalysis(t *testing.T) {
 			}
 			if len(fa.updated) != 1 || fa.updater != worker || fa.updated[0].GetId() != record.GetId() ||
 				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the stats worker could not be started" ||
-				fa.updated[0].GetRecorded().AsTime().Equal(record.GetRecorded().AsTime()) || !fa.updated[0].GetStarted().AsTime().Equal(record.GetStarted().AsTime()) {
+				fa.updated[0].GetRecorded().AsTime().Equal(record.GetRecorded().AsTime()) {
 				t.Errorf("updated %v as %q, want the analysis Failed, by %s", fa.updated, fa.updater, worker)
+			}
+			if got := fa.updated[0].GetStarted(); !got.AsTime().Equal(record.GetStarted().AsTime()) {
+				t.Errorf("updated started %v, want %v kept", got, record.GetStarted())
 			}
 			if !strings.Contains(logs.String(), "analysis_unstarted") || strings.Contains(logs.String(), "post_error") != (tc.postErr != nil) {
 				t.Errorf("logged %s, want analysis_unstarted, with a post_error only when the post failed", logs.String())

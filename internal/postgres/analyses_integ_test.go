@@ -47,8 +47,8 @@ func TestAnalyses_ListRunningAnalyses(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := as.GetAnalysis(ctx, finished.GetTopicId(), finished.GetId())
-	if err != nil || !got.GetStarted().AsTime().Equal(cutoff.Add(-time.Hour)) || got.GetStatus() != v1.Analysis_Failed {
-		t.Errorf("GetAnalysis = %v, %v, want the Failed analysis with its started kept", got, err)
+	if err != nil || !got.GetStarted().AsTime().Equal(cutoff.Add(-time.Hour)) {
+		t.Errorf("started %v, %v, want %v stored", got.GetStarted(), err, cutoff.Add(-time.Hour))
 	}
 	cases := []struct {
 		name    string

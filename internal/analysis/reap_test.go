@@ -108,8 +108,11 @@ func TestReaper_reap(t *testing.T) {
 			}
 			for i, p := range as.posts {
 				if p.GetId() != as.records[i].GetId() || p.GetStatus() != v1.Analysis_Failed || p.GetError() != ended ||
-					!p.GetRecorded().AsTime().Equal(now) || !p.GetStarted().AsTime().Equal(now.Add(-tc.age)) || p.GetAnalysisSpecId() != "analysisspec:1" || as.callers[i] != "runner of "+p.GetTopicId()+"/"+p.GetId() {
+					!p.GetRecorded().AsTime().Equal(now) || p.GetAnalysisSpecId() != "analysisspec:1" || as.callers[i] != "runner of "+p.GetTopicId()+"/"+p.GetId() {
 					t.Errorf("post %d = %v by %s, want %s Failed now, by its runner", i, p, as.callers[i], as.records[i].GetId())
+				}
+				if got, want := p.GetStarted().AsTime(), now.Add(-tc.age); !got.Equal(want) {
+					t.Errorf("post %d started %v, want %v kept", i, got, want)
 				}
 			}
 			// One event for each Analysis asked after, or one for the list.
