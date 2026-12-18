@@ -97,7 +97,7 @@ func TestReaper_reap(t *testing.T) {
 			as := &running{listErr: tc.list, postErr: tc.post, runnerErr: tc.runnerErr}
 			for i := range tc.n {
 				as.records = append(as.records, &v1.Analysis{Id: fmt.Sprintf("analysis:%03d", i), TopicId: "topc:1", AnalysisSpecId: "analysisspec:1",
-					Recorded: timestamppb.New(now.Add(-tc.age)), Status: v1.Analysis_Running})
+					Recorded: timestamppb.New(now.Add(-tc.age)), Started: timestamppb.New(now.Add(-tc.age)), Status: v1.Analysis_Running})
 			}
 			wf := &workflows{gone: tc.gone, err: tc.describe}
 			var logs bytes.Buffer
@@ -108,7 +108,7 @@ func TestReaper_reap(t *testing.T) {
 			}
 			for i, p := range as.posts {
 				if p.GetId() != as.records[i].GetId() || p.GetStatus() != v1.Analysis_Failed || p.GetError() != ended ||
-					!p.GetRecorded().AsTime().Equal(now) || p.GetAnalysisSpecId() != "analysisspec:1" || as.callers[i] != "runner of "+p.GetTopicId()+"/"+p.GetId() {
+					!p.GetRecorded().AsTime().Equal(now) || !p.GetStarted().AsTime().Equal(now.Add(-tc.age)) || p.GetAnalysisSpecId() != "analysisspec:1" || as.callers[i] != "runner of "+p.GetTopicId()+"/"+p.GetId() {
 					t.Errorf("post %d = %v by %s, want %s Failed now, by its runner", i, p, as.callers[i], as.records[i].GetId())
 				}
 			}
