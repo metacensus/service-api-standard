@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,7 +12,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Runs is store.Runs over Postgres: a table per record, each row written once.
+// Runs is store.Runs over Postgres: a table per record, each row written once
+// but a run's, which CompleteRun writes again when it stores the run's seal.
 type Runs struct {
 	pool *pgxpool.Pool
 }
@@ -89,8 +91,76 @@ func (r *Runs) ListVocabularies(ctx context.Context, topicID, runID, name string
 }
 
 func (r *Runs) CreateReviewSet(ctx context.Context, record *v1.ReviewSet) error {
+	if record.GetPaperId() == "" {
+		return fail("CreateReviewSet", fmt.Errorf("%w: a review set names its paper; the run-wide set completes the run through CompleteRun", store.InvalidContent))
+	}
 	return r.write(ctx, "CreateReviewSet", record.GetTopicId(), record.GetRunId(), record,
 		`INSERT INTO run_review_sets (id, run_id, paper_id, record) VALUES ($1, $2, $3, $4)`, record.GetId(), record.GetRunId(), record.GetPaperId())
+}
+
+// CompleteRun inserts the run-wide review set and stores seal in the run's
+// record, in one transaction that holds the run's row. The seal must commit
+// to exactly the run's records and this set (store.CheckSeal), which a write
+// that landed after the caller read them breaks.
+func (r *Runs) CompleteRun(ctx context.Context, set *v1.ReviewSet, seal *v1.Seal) error {
+	const op = "CompleteRun"
+	if set.GetPaperId() != "" {
+		return fail(op, fmt.Errorf("%w: the run-wide review set names no paper", store.InvalidContent))
+	}
+	setDoc, err := contract.Marshal(set)
+	if err != nil {
+		return fail(op, err)
+	}
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		// Locked before anything is read, so no write to the run lands between the reads and the insert.
+		var doc []byte
+		if err := tx.QueryRow(ctx, `SELECT record FROM runs WHERE id = $1 AND topic_id = $2 FOR UPDATE`, set.GetRunId(), set.GetTopicId()).Scan(&doc); err != nil {
+			return err
+		}
+		run := &v1.Run{}
+		if err := decode(doc, run); err != nil {
+			return err
+		}
+		var complete bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_review_sets WHERE run_id = $1 AND paper_id = '')`, set.GetRunId()).Scan(&complete); err != nil {
+			return err
+		}
+		if complete {
+			return store.Finished
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_review_sets WHERE id = $1)`, set.GetId()).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return store.AlreadyExists
+		}
+		results, err := many(ctx, tx, op, func() *v1.Result { return &v1.Result{} }, `SELECT record FROM run_results WHERE run_id = $1 ORDER BY seq`, set.GetRunId())
+		if err != nil {
+			return err
+		}
+		vocabularies, err := many(ctx, tx, op, func() *v1.Vocabulary { return &v1.Vocabulary{} }, `SELECT record FROM run_vocabularies WHERE run_id = $1 ORDER BY seq`, set.GetRunId())
+		if err != nil {
+			return err
+		}
+		sets, err := many(ctx, tx, op, func() *v1.ReviewSet { return &v1.ReviewSet{} }, `SELECT record FROM run_review_sets WHERE run_id = $1 ORDER BY seq`, set.GetRunId())
+		if err != nil {
+			return err
+		}
+		if err := store.CheckSeal(seal, run, results, vocabularies, append(sets, set)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO run_review_sets (id, run_id, paper_id, record) VALUES ($1, $2, '', $3)`, set.GetId(), set.GetRunId(), setDoc); err != nil {
+			return err
+		}
+		run.Seal = seal
+		sealed, err := contract.Marshal(run)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE runs SET record = $1 WHERE id = $2`, sealed, set.GetRunId())
+		return err
+	}))
 }
 
 func (r *Runs) ListReviewSets(ctx context.Context, topicID, runID, paperID string) ([]*v1.ReviewSet, error) {
