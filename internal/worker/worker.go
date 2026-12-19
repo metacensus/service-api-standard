@@ -90,7 +90,7 @@ type Binding struct {
 	Reviewer Reviewer
 	// Allowed are the RPCs the identity reaches, and no others.
 	Allowed map[string]bool
-	// Scope says which records an Allowed RPC reaches; nil reaches any.
+	// Scope says which records an Allowed RPC reaches; required.
 	Scope Scope
 }
 
@@ -103,8 +103,14 @@ func AnalysisBinding(identity, audience string, reviewer Reviewer, scope Scope) 
 // RunChatBinding binds the run chat agent, to any run of any topic on the run
 // chat agent's RPCs.
 func RunChatBinding(identity, audience string, reviewer Reviewer) Binding {
-	return Binding{Identity: identity, Audience: audience, Reviewer: reviewer, Allowed: set(runChatRPCs)}
+	return Binding{Identity: identity, Audience: audience, Reviewer: reviewer, Allowed: set(runChatRPCs), Scope: AnyRun{}}
 }
+
+// AnyRun is the Scope that reaches every record its RPC names: the run chat
+// agent's, whose topic, run and member go/service checks.
+type AnyRun struct{}
+
+func (AnyRun) Reaches(context.Context, Reach) (bool, error) { return true, nil }
 
 func set(rpcs []string) map[string]bool {
 	out := make(map[string]bool, len(rpcs))
@@ -227,7 +233,7 @@ func (b *Binding) reaches(r *http.Request, rpc string) (bool, error) {
 		return false, nil
 	}
 	if b.Scope == nil {
-		return true, nil
+		return false, nil
 	}
 	reach := Reach{Identity: b.Identity, TopicID: r.PathValue("topicId")}
 	switch rpc {

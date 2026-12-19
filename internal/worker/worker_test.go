@@ -336,3 +336,20 @@ func (chatReviewer) Review(_ context.Context, token string) (string, error) {
 	}
 	return "", ErrRefused
 }
+
+func TestBinding_NilScopeReachesNothing(t *testing.T) {
+	users := auth.NewMemorySessions()
+	b := AnalysisBinding(identity, audience, &reviewer{}, nil)
+	a := &Admission{Bindings: []Binding{b}, Users: users, Now: func() time.Time { return now }}
+	h := a.Middleware("GetAnalysisSpec")(auth.Middleware(Sessions{users})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	for k, v := range spec("opened") {
+		req.SetPathValue(k, v)
+	}
+	req.Header.Set("Authorization", "Bearer "+workerToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("a binding with no scope = %d, want 403", rec.Code)
+	}
+}

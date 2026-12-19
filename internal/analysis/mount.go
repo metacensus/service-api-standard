@@ -59,7 +59,7 @@ func (m Mount) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
 }
 
 // only forwards the routes that are, or are not, served, each behind mw when
-// it is set, and an analysis or run route behind admit outside it.
+// it is set, and an analysis, run or run chat route behind admit outside it.
 type only struct {
 	inner  apiserver.Mux
 	served bool

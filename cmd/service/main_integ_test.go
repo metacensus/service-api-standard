@@ -491,11 +491,20 @@ type runWorld struct {
 	cell    *v1.AnalysisCell
 }
 
-func newRunWorld(t *testing.T, analysis, runChat *worker.Binding) *runWorld {
+// newRunWorld serves the API with the analysis agent bound, the run chat agent
+// bound, both or neither.
+func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	t.Helper()
 	pool := pgtest.Fresh(t)
 	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
-	ts := httptest.NewServer(server.New(0, api(cfg, analysis, runChat, nil, &runner{}, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	var analysisBinding, runChatBinding *worker.Binding
+	if analysis {
+		analysisBinding = analysisWorker(cfg.Analyses.(worker.Scope))
+	}
+	if runChat {
+		runChatBinding = runChatWorker()
+	}
+	ts := httptest.NewServer(server.New(0, api(cfg, analysisBinding, runChatBinding, nil, &runner{}, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -546,7 +555,7 @@ func (w *runWorld) removal(acts ...v1.Provenance_Act) *v1.ApprovedRun_Removal {
 // With no agent bound to the run's conversations, a send answers 503 and the
 // conversation stays empty.
 func TestRunChat_NoWorker(t *testing.T) {
-	w := newRunWorld(t, nil, nil)
+	w := newRunWorld(t, false, false)
 	call(t, w.ts, w.path("/message"), w.token, &v1.RunChatMessageSendRequest{TopicId: w.topicID, RunId: w.runID, Text: "why?"}, http.StatusServiceUnavailable, nil)
 	var listed v1.RunChatMessageList
 	call(t, w.ts, w.path("/message"), w.token, nil, http.StatusOK, &listed)
@@ -555,10 +564,24 @@ func TestRunChat_NoWorker(t *testing.T) {
 	}
 }
 
+// Served with no analysis agent bound, the run chat agent still holds its
+// side of a conversation, and the analysis agent's token is no session.
+func TestRunChat_AgentAlone(t *testing.T) {
+	w := newRunWorld(t, false, true)
+	call(t, w.ts, w.path("/message"), w.token, &v1.RunChatMessageSendRequest{TopicId: w.topicID, RunId: w.runID, Text: "why?"}, http.StatusOK, nil)
+	var listed v1.RunChatMessageList
+	call(t, w.ts, w.path("/message?userId="+url.QueryEscape(w.userID)), runChatToken, nil, http.StatusOK, &listed)
+	if len(listed.GetItems()) != 1 {
+		t.Errorf("the agent listed %v, want the member's message", &listed)
+	}
+	call(t, w.ts, w.path("/reply"), runChatToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "Because."}, http.StatusOK, nil)
+	call(t, w.ts, w.path("/reply"), workerToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "posing"}, http.StatusUnauthorized, nil)
+}
+
 // A member and the run chat agent hold a conversation, the agent proposing a
 // removal the member saves; and each agent reaches only its own routes.
 func TestRunChat_RoundTrip(t *testing.T) {
-	w := newRunWorld(t, analysisWorker(nil), runChatWorker())
+	w := newRunWorld(t, true, true)
 	asked := &v1.RunChatMessageSendRequest{TopicId: w.topicID, RunId: w.runID, Text: "why is this paper in?", About: w.cell}
 	var sent v1.RunChatMessage
 	call(t, w.ts, w.path("/message"), w.token, asked, http.StatusOK, &sent)
