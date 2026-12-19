@@ -239,7 +239,7 @@ func TestServiceConfig(t *testing.T) {
 		var created, got v1.AnalysisSpec
 		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: &v1.AnalysisSelection{
 			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-		}}, http.StatusOK, &created)
+		}, Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(created.GetId())
 		call(t, ts, specPath, token, nil, http.StatusOK, &got)
 		if !proto.Equal(&got, &created) {
@@ -406,7 +406,7 @@ func TestWorkerAdmission(t *testing.T) {
 		var bound v1.AnalysisSpec
 		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
 			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-		}}, http.StatusOK, &bound)
+		}, Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
 		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), Revision: 1}); err != nil {
 			t.Fatal(err)
 		}
