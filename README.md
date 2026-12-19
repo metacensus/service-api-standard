@@ -28,11 +28,20 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | `STATS_TASK_QUEUE` | — | The task queue the stats workers' session and analysis workflows run on. |
 | `NCBI_API_KEY` | — | Optional. An NCBI key raises PubMed's rate for resolving and searching publications from 3 to 10 requests a second; it is a secret. |
 | `REVIEW_SEED` | — | Optional: `dpyd` loads CPIC's DPYD review methodology at start, then looks every 30 seconds for 30 minutes for the topic "DPYD genotype-guided 5-FU" with papers and Statement props, and writes one evidence question for each statement it lacks. Neither has a write route, so this is their only write path. Idempotent: a held methodology is kept and a held question is not repeated. A methodology change needs a new id in the file; a held one that differs is logged. |
-| `INSTITUTION_KEY_FILE` | — | Optional. The path of MetaCensus's P-256 private key, PEM in PKCS#8 or SEC1, mounted from the environment's secret store; it seals each finished run, and its public half is served at `GET /institution/key`. Unset, the service makes a key at start and logs `institution_key_generated`: its seals stop verifying at the next restart, and each replica serves a key of its own, so it suits one replica only. A file that is unreadable, not PEM or not P-256 refuses the start, as does a file with no `INSTITUTION_RP_ID`. A key change leaves earlier seals unverifiable against the one key `GET /institution/key` serves. |
+| `INSTITUTION_KEY_FILE` | — | Optional. The path of MetaCensus's P-256 private key, PEM in PKCS#8 or SEC1, mounted from the environment's secret store; it seals each finished run, and its public half is served at `GET /institution/key`. Unset, the service makes a key at start and logs `institution_key_generated`: its seals stop verifying at the next restart, and each replica serves a key of its own, so it suits one replica only. A file that is unreadable, not PEM or not P-256 refuses the start, as does a file with no `INSTITUTION_RP_ID`. To change the key, see [Replacing the institution key](#replacing-the-institution-key). |
+| `INSTITUTION_EARLIER_KEYS` | — | Optional. The public half of each key `INSTITUTION_KEY_FILE` has replaced, comma-separated, each as `GET /institution/key` serves its `publicKey` (base64url SPKI DER, unpadded). `GET /institution/key` lists them after the current key, so their seals still verify; new seals use the current key alone. An entry that is not a P-256 public key refuses the start, as does this set with `INSTITUTION_KEY_FILE` unset. An entry equal to the current key, or repeated, is served once. |
 | `INSTITUTION_RP_ID` | — | The API's host, which each seal binds as its rpId. Required with `INSTITUTION_KEY_FILE`. With a key made at start it defaults to `localhost`, and the `institution_key_generated` warning logs the value in use. |
 | `PORT` | `3001` | |
 
 The service refuses to start on invalid configuration, an unreachable database or a failed migration. Migrations run at boot.
+
+### Replacing the institution key
+
+1. Add the current key's `publicKey`, from `GET /institution/key`, to `INSTITUTION_EARLIER_KEYS`, and keep the entries already there: a seal verifies only while its key is served.
+2. Put the new private key in the file `INSTITUTION_KEY_FILE` names, and restart the service.
+3. Check that `GET /institution/key` lists the new key first and each earlier one after it.
+
+The two settings may change in one restart, or the first ahead of the second. This is for a planned replacement: the seals of a listed key are trusted whenever they were made, so it does not answer a compromised key ([metacensus/library-api#158](https://github.com/metacensus/library-api/issues/158)).
 
 ## Local development
 

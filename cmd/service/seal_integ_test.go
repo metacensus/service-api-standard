@@ -4,13 +4,21 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,12 +40,17 @@ func digest(hex string) string { return "sha256:" + strings.Repeat(hex, 64) }
 // The configuration is the one a deployment without INSTITUTION_KEY_FILE loads, so the
 // key is the one made at start.
 func TestRunSeal(t *testing.T) {
-	cfg, err := config.Load(func(key string) string {
-		return map[string]string{"DATABASE_URL": "postgres://unused", "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"}[key]
-	})
-	if err != nil {
-		t.Fatal(err)
+	load := func(institution map[string]string) *config.Config {
+		t.Helper()
+		env := map[string]string{"DATABASE_URL": "postgres://unused", "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"}
+		maps.Copy(env, institution)
+		cfg, err := config.Load(func(key string) string { return env[key] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
 	}
+	cfg := load(nil)
 	ncbi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "efetch.fcgi") {
 			_, _ = io.WriteString(w, efetch)
@@ -46,9 +59,14 @@ func TestRunSeal(t *testing.T) {
 		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
 	}))
 	t.Cleanup(ncbi.Close)
-	svc := serviceConfig(pgtest.Fresh(t), cfg, ncbi.URL, "http://doi.invalid")
-	ts := httptest.NewServer(server.New(0, api(svc, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
-	t.Cleanup(ts.Close)
+	pool := pgtest.Fresh(t)
+	serve := func(cfg *config.Config) *httptest.Server {
+		svc := serviceConfig(pool, cfg, ncbi.URL, "http://doi.invalid")
+		ts := httptest.NewServer(server.New(0, api(svc, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+	ts := serve(cfg)
 
 	me := signtest.New(t, rpID, origin)
 	user := &v1.User{Name: "Ada", Email: "ada@seal.invalid", Country: "GB"}
@@ -194,4 +212,46 @@ func TestRunSeal(t *testing.T) {
 		}}, http.StatusConflict, nil)
 	})
 
+	t.Run("success - the seal verifies after its key is replaced and listed as earlier", func(t *testing.T) {
+		ts.Close()
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalPKCS8PrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "key.pem")
+		if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		restarted := serve(load(map[string]string{
+			"INSTITUTION_KEY_FILE": file, "INSTITUTION_RP_ID": cfg.InstitutionRPID, "INSTITUTION_EARLIER_KEYS": keys.GetItems()[0].GetPublicKey(),
+		}))
+
+		currentID, err := signing.KeyID(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var served v1.InstitutionKeyList
+		call(t, restarted, "/institution/key", "", nil, http.StatusOK, &served)
+		if len(served.GetItems()) != 2 || served.GetItems()[0].GetKeyId() != currentID {
+			t.Fatalf("ListInstitutionKeys = %v, want the current key %s, then the earlier one", &served, currentID)
+		}
+		var run v1.Run
+		call(t, restarted, runPath(sealed.GetId(), ""), token, nil, http.StatusOK, &run)
+		seal := run.GetSeal()
+		earlier := served.GetItems()[1]
+		if earlier.GetKeyId() != seal.GetInstitutionalSignature().GetKeyId() {
+			t.Fatalf("the earlier key is served as %s, the seal names %s", earlier.GetKeyId(), seal.GetInstitutionalSignature().GetKeyId())
+		}
+		pub, err := signing.DecodePublicKey(earlier.GetPublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := signing.VerifyUser(pub, seal.GetContent(), seal.GetInterpretation(), seal.GetInstitutionalSignature(), signing.SealPolicy()); err != nil {
+			t.Errorf("the seal does not verify under the earlier key: %v", err)
+		}
+	})
 }

@@ -184,6 +184,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 			Disabled:         cfg.RateLimitDisabled,
 			TrustedProxyHops: cfg.TrustedProxyHops,
 		},
+		EarlierInstitutionKeys: cfg.EarlierInstitutionKeys,
 	}
 }
 
