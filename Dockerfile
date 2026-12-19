@@ -22,15 +22,15 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/service ./cmd/service
 
 # --- Runner stage ------------------------------------------------------------
-# Pinned by digest so a rebuild gets the same base; Dependabot bumps the
-# digest and the nightly image scan catches a finding still unfixed.
+# Pinned by digest, which Dependabot bumps; apk upgrade takes the fixes Alpine
+# publishes before a new digest, and the nightly image scan catches the rest.
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runner
 WORKDIR /app
 ENV PORT=3001
 
 # Alpine ships no trust store, and a managed Postgres is reached over verified
 # TLS.
-RUN apk add --no-cache ca-certificates
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates
 
 COPY --from=builder /out/service /app/service
 
