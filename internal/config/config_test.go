@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/metacensus/library-api/go/signing"
 )
 
 var valid = map[string]string{"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173", "TRUSTED_PROXY_HOPS": "1"}
@@ -345,6 +347,74 @@ func TestLoad_InstitutionKey(t *testing.T) {
 			}
 			if tt.wantKey && !got.InstitutionKey.Equal(p256) {
 				t.Error("the loaded key is not the file's")
+			}
+		})
+	}
+}
+
+func TestLoad_EarlierInstitutionKeys(t *testing.T) {
+	newKey := func(curve elliptic.Curve) *ecdsa.PrivateKey {
+		t.Helper()
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	encode := func(key *ecdsa.PrivateKey) string {
+		t.Helper()
+		public, err := signing.EncodePublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return public
+	}
+	current, first, second := newKey(elliptic.P256()), newKey(elliptic.P256()), newKey(elliptic.P256())
+	der, err := x509.MarshalPKCS8PrivateKey(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := pemFile(t, "PRIVATE KEY", der)
+
+	tests := []struct {
+		name    string
+		file    string
+		earlier string
+		want    []*ecdsa.PublicKey
+		wantErr string
+	}{
+		{name: "success - unset", file: file},
+		{name: "success - one key", file: file, earlier: encode(first), want: []*ecdsa.PublicKey{&first.PublicKey}},
+		{name: "success - two keys in their order", file: file, earlier: encode(second) + " , " + encode(first), want: []*ecdsa.PublicKey{&second.PublicKey, &first.PublicKey}},
+		{name: "error - no key file", earlier: encode(first), wantErr: "INSTITUTION_EARLIER_KEYS is set only with INSTITUTION_KEY_FILE"},
+		{name: "error - an entry that is no key", file: file, earlier: encode(first) + ",AAAA", wantErr: "INSTITUTION_EARLIER_KEYS entry 2 must be a P-256 public key"},
+		{name: "error - an empty entry", file: file, earlier: encode(first) + ",", wantErr: "INSTITUTION_EARLIER_KEYS entry 2 must be a P-256 public key"},
+		{name: "error - a key on another curve", file: file, earlier: encode(newKey(elliptic.P384())), wantErr: "want P-256"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(func(key string) string {
+				switch key {
+				case "INSTITUTION_KEY_FILE":
+					return tt.file
+				case "INSTITUTION_RP_ID":
+					return "api.example"
+				case "INSTITUTION_EARLIER_KEYS":
+					return tt.earlier
+				}
+				return valid[key]
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.EarlierInstitutionKeys, tt.want) {
+				t.Errorf("EarlierInstitutionKeys = %v, want %v", got.EarlierInstitutionKeys, tt.want)
 			}
 		})
 	}

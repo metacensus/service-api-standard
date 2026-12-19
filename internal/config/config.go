@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/metacensus/library-api/go/signing"
+
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
 )
 
@@ -70,6 +72,10 @@ type Config struct {
 	// A secret.
 	InstitutionKey          *ecdsa.PrivateKey
 	InstitutionKeyGenerated bool
+	// EarlierInstitutionKeys are the public halves of the keys InstitutionKey
+	// replaced, served beside it so their seals still verify. Empty when
+	// InstitutionKeyGenerated.
+	EarlierInstitutionKeys []*ecdsa.PublicKey
 	// InstitutionRPID is the host of the first ALLOWED_ORIGINS entry, the
 	// relying party the service already knows; a seal's authenticator data binds it.
 	InstitutionRPID string
@@ -182,11 +188,25 @@ func Load(getenv func(string) string) (*Config, error) {
 			rpID = generatedRPID
 		}
 	}
+	var earlierKeys []*ecdsa.PublicKey
+	if raw := strings.TrimSpace(getenv("INSTITUTION_EARLIER_KEYS")); raw != "" {
+		if generated {
+			problems = append(problems, "INSTITUTION_EARLIER_KEYS is set only with INSTITUTION_KEY_FILE, whose key replaced them")
+		}
+		for i, entry := range strings.Split(raw, ",") {
+			pub, err := signing.DecodePublicKey(strings.TrimSpace(entry))
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("INSTITUTION_EARLIER_KEYS entry %d must be a P-256 public key as GET /institution/key serves it: %v", i+1, err))
+				continue
+			}
+			earlierKeys = append(earlierKeys, pub)
+		}
+	}
 
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 // workerPair reads the service account name holds and the audience of its
