@@ -90,34 +90,38 @@ func TestRunSeal(t *testing.T) {
 
 	topicID, paperID := held.GetId(), heldPaper.GetId()
 	runPath := func(runID, rest string) string { return "/topic/" + topicID + "/run/" + url.PathEscape(runID) + rest }
-	var run v1.Run
-	call(t, ts, "/topic/"+topicID+"/run", token, &v1.RunCreateRequest{
-		TopicId: topicID, Name: "seal-r1",
-		Engine: &v1.RunEngine{Name: "engine", Version: "abc123", SourceSha256: digest("a")},
-		Roles:  []*v1.RunRole{{Name: "extractor", Model: &v1.Model{Provider: "anthropic", Name: "m"}, PromptSha256: digest("b")}},
-		Papers: []*v1.RunPaper{{PaperId: paperID, InputSha256: digest("c"), Outcome: v1.RunPaper_Extracted}},
-		Frames: []*v1.RunFrame{{Version: "s001", Sha256: digest("f"), Entities: []*v1.RunFrame_Entity{{
-			Name: "batch", Key: []string{"label"},
-			Fields: []*v1.RunFrame_Field{{Name: "label", Type: "string"}, {Name: "material", Type: "string", Vocabulary: "batch.material"}},
-		}}}},
-	}, http.StatusOK, &run)
-	call(t, ts, runPath(run.GetId(), "/vocabulary"), token, &v1.VocabularyCreateRequest{
-		TopicId: topicID, RunId: run.GetId(), Name: "batch.material", Version: "v001", Sha256: digest("7"),
-		Entries: []*v1.VocabularyEntry{{Id: "foil", Label: "Metal foil", Status: v1.VocabularyEntry_Active}},
-	}, http.StatusOK, &v1.Vocabulary{})
-	var result v1.Result
-	call(t, ts, runPath(run.GetId(), "/result"), token, &v1.ResultCreateRequest{
-		TopicId: topicID, RunId: run.GetId(), PaperId: paperID, SchemaVersion: "s001",
-		Evidence: []*v1.ResultEvidence{{Key: "counts", Kind: v1.ResultEvidence_Quote, Text: "Batch A, AL-10"}},
-		Rows: []*v1.ResultRow{{Entity: "batch", Key: "batch/1", Cells: []*v1.ResultCell{
-			{Field: "label", Values: []*v1.Value{{Kind: v1.Value_Text, Text: "A"}}, EvidenceKeys: []string{"counts"}},
-			{Field: "material", Values: []*v1.Value{{Kind: v1.Value_Term, Term: &v1.ValueTerm{Vocabulary: "batch.material", Id: "foil", Printed: "AL-10"}}}, EvidenceKeys: []string{"counts"}},
-		}}},
-	}, http.StatusOK, &result)
-	call(t, ts, runPath(run.GetId(), "/review-set"), token, &v1.ReviewSetCreateRequest{TopicId: topicID, RunId: run.GetId(), PaperId: paperID, ReviewItems: []*v1.ReviewItem{
-		{Key: `["value","batch/1","label"]`, Kind: "value", Covers: []*v1.ReviewItem_Claim{{RowKey: "batch/1", Field: "label"}}},
-	}}, http.StatusOK, &v1.ReviewSet{})
-
+	// openRun records a run on srv with its result and per-paper review set, which leaves it open.
+	openRun := func(srv *httptest.Server, name string) *v1.Run {
+		var run v1.Run
+		call(t, srv, "/topic/"+topicID+"/run", token, &v1.RunCreateRequest{
+			TopicId: topicID, Name: name,
+			Engine: &v1.RunEngine{Name: "engine", Version: "abc123", SourceSha256: digest("a")},
+			Roles:  []*v1.RunRole{{Name: "extractor", Model: &v1.Model{Provider: "anthropic", Name: "m"}, PromptSha256: digest("b")}},
+			Papers: []*v1.RunPaper{{PaperId: paperID, InputSha256: digest("c"), Outcome: v1.RunPaper_Extracted}},
+			Frames: []*v1.RunFrame{{Version: "s001", Sha256: digest("f"), Entities: []*v1.RunFrame_Entity{{
+				Name: "batch", Key: []string{"label"},
+				Fields: []*v1.RunFrame_Field{{Name: "label", Type: "string"}, {Name: "material", Type: "string", Vocabulary: "batch.material"}},
+			}}}},
+		}, http.StatusOK, &run)
+		call(t, srv, runPath(run.GetId(), "/vocabulary"), token, &v1.VocabularyCreateRequest{
+			TopicId: topicID, RunId: run.GetId(), Name: "batch.material", Version: "v001", Sha256: digest("7"),
+			Entries: []*v1.VocabularyEntry{{Id: "foil", Label: "Metal foil", Status: v1.VocabularyEntry_Active}},
+		}, http.StatusOK, &v1.Vocabulary{})
+		var result v1.Result
+		call(t, srv, runPath(run.GetId(), "/result"), token, &v1.ResultCreateRequest{
+			TopicId: topicID, RunId: run.GetId(), PaperId: paperID, SchemaVersion: "s001",
+			Evidence: []*v1.ResultEvidence{{Key: "counts", Kind: v1.ResultEvidence_Quote, Text: "Batch A, AL-10"}},
+			Rows: []*v1.ResultRow{{Entity: "batch", Key: "batch/1", Cells: []*v1.ResultCell{
+				{Field: "label", Values: []*v1.Value{{Kind: v1.Value_Text, Text: "A"}}, EvidenceKeys: []string{"counts"}},
+				{Field: "material", Values: []*v1.Value{{Kind: v1.Value_Term, Term: &v1.ValueTerm{Vocabulary: "batch.material", Id: "foil", Printed: "AL-10"}}}, EvidenceKeys: []string{"counts"}},
+			}}},
+		}, http.StatusOK, &result)
+		call(t, srv, runPath(run.GetId(), "/review-set"), token, &v1.ReviewSetCreateRequest{TopicId: topicID, RunId: run.GetId(), PaperId: paperID, ReviewItems: []*v1.ReviewItem{
+			{Key: `["value","batch/1","label"]`, Kind: "value", Covers: []*v1.ReviewItem_Claim{{RowKey: "batch/1", Field: "label"}}},
+		}}, http.StatusOK, &v1.ReviewSet{})
+		return &run
+	}
+	run := *openRun(ts, "seal-r1")
 	var open v1.Run
 	call(t, ts, runPath(run.GetId(), ""), token, nil, http.StatusOK, &open)
 	if open.GetSeal() != nil {
@@ -213,7 +217,6 @@ func TestRunSeal(t *testing.T) {
 	})
 
 	t.Run("success - the seal verifies after its key is replaced and listed as earlier", func(t *testing.T) {
-		ts.Close()
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			t.Fatal(err)
@@ -252,6 +255,17 @@ func TestRunSeal(t *testing.T) {
 		}
 		if err := signing.VerifyUser(pub, seal.GetContent(), seal.GetInterpretation(), seal.GetInstitutionalSignature(), signing.SealPolicy()); err != nil {
 			t.Errorf("the seal does not verify under the earlier key: %v", err)
+		}
+
+		// A run finished after the replacement is sealed with the current key alone.
+		fresh := openRun(restarted, "seal-r2")
+		call(t, restarted, runPath(fresh.GetId(), "/review-set"), token, &v1.ReviewSetCreateRequest{TopicId: topicID, RunId: fresh.GetId(), ReviewItems: []*v1.ReviewItem{
+			{Key: `["vocabEntry","material","foil"]`, Kind: "vocabEntry", Covers: []*v1.ReviewItem_Claim{{RowKey: "batch/1", Field: "material"}}},
+		}}, http.StatusOK, &v1.ReviewSet{})
+		var finished v1.Run
+		call(t, restarted, runPath(fresh.GetId(), ""), token, nil, http.StatusOK, &finished)
+		if got := finished.GetSeal().GetInstitutionalSignature().GetKeyId(); got != currentID {
+			t.Errorf("a run finished after the replacement is sealed with %s, want the current key %s", got, currentID)
 		}
 	})
 }
