@@ -264,8 +264,15 @@ func TestRunSeal(t *testing.T) {
 		}}, http.StatusOK, &v1.ReviewSet{})
 		var finished v1.Run
 		call(t, restarted, runPath(fresh.GetId(), ""), token, nil, http.StatusOK, &finished)
+		freshSeal := finished.GetSeal()
+		if freshSeal == nil {
+			t.Fatal("the run finished after the replacement holds no seal")
+		}
 		if got := finished.GetSeal().GetInstitutionalSignature().GetKeyId(); got != currentID {
 			t.Errorf("a run finished after the replacement is sealed with %s, want the current key %s", got, currentID)
+		}
+		if err := signing.VerifyUser(&key.PublicKey, freshSeal.GetContent(), freshSeal.GetInterpretation(), freshSeal.GetInstitutionalSignature(), signing.SealPolicy()); err != nil {
+			t.Errorf("the seal does not verify under the current key: %v", err)
 		}
 	})
 }

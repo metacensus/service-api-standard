@@ -73,8 +73,7 @@ type Config struct {
 	InstitutionKey          *ecdsa.PrivateKey
 	InstitutionKeyGenerated bool
 	// EarlierInstitutionKeys are the public halves of the keys InstitutionKey
-	// replaced, served beside it so their seals still verify. Empty when
-	// InstitutionKeyGenerated.
+	// replaced, served beside it so their seals still verify.
 	EarlierInstitutionKeys []*ecdsa.PublicKey
 	// InstitutionRPID is the host of the first ALLOWED_ORIGINS entry, the
 	// relying party the service already knows; a seal's authenticator data binds it.
