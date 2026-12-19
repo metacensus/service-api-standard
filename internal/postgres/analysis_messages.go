@@ -12,8 +12,8 @@ import (
 	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
-func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {
-	const op = "SendAnalysisMessage"
+func (a *Analyses) SendAnalysisChatMessage(ctx context.Context, record *v1.AnalysisChatMessage) error {
+	const op = "SendAnalysisChatMessage"
 	return fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
 		latest, err := lockSpec(ctx, tx, record.GetTopicId(), record.GetAnalysisSpecId())
 		if err != nil {
@@ -47,8 +47,8 @@ func (a *Analyses) SendAnalysisMessage(ctx context.Context, record *v1.AnalysisM
 	}))
 }
 
-func (a *Analyses) ReplyAnalysisMessage(ctx context.Context, record *v1.AnalysisMessage) error {
-	const op = "ReplyAnalysisMessage"
+func (a *Analyses) ReplyAnalysisChatMessage(ctx context.Context, record *v1.AnalysisChatMessage) error {
+	const op = "ReplyAnalysisChatMessage"
 	return fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
 		latest, err := lockSpec(ctx, tx, record.GetTopicId(), record.GetAnalysisSpecId())
 		if err != nil {
@@ -73,8 +73,8 @@ func (a *Analyses) ReplyAnalysisMessage(ctx context.Context, record *v1.Analysis
 	}))
 }
 
-func (a *Analyses) ListAnalysisMessages(ctx context.Context, topicID, specID string, after uint32) ([]*v1.AnalysisMessage, error) {
-	const op = "ListAnalysisMessages"
+func (a *Analyses) ListAnalysisChatMessages(ctx context.Context, topicID, specID string, after uint32) ([]*v1.AnalysisChatMessage, error) {
+	const op = "ListAnalysisChatMessages"
 	var held bool
 	if err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analysis_specs WHERE topic_id = $1 AND id = $2)`, topicID, specID).Scan(&held); err != nil {
 		return nil, fail(op, err)
@@ -82,7 +82,7 @@ func (a *Analyses) ListAnalysisMessages(ctx context.Context, topicID, specID str
 	if !held {
 		return nil, store.NotFound
 	}
-	return many(ctx, a.pool, op, func() *v1.AnalysisMessage { return &v1.AnalysisMessage{} },
+	return many(ctx, a.pool, op, func() *v1.AnalysisChatMessage { return &v1.AnalysisChatMessage{} },
 		`SELECT record FROM analysis_messages WHERE spec_id = $1 AND seq > $2 ORDER BY seq`, specID, int64(after))
 }
 
@@ -116,7 +116,7 @@ func sessionOf(ctx context.Context, tx pgx.Tx, specID string) (v1.AnalysisSandbo
 
 // appendMessage stores record as its spec's next message, setting its seq; the
 // caller holds the spec's lock.
-func appendMessage(ctx context.Context, tx pgx.Tx, record *v1.AnalysisMessage) error {
+func appendMessage(ctx context.Context, tx pgx.Tx, record *v1.AnalysisChatMessage) error {
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(max(seq), 0) + 1 FROM analysis_messages WHERE spec_id = $1`, record.GetAnalysisSpecId()).Scan(&record.Seq); err != nil {
 		return err
 	}

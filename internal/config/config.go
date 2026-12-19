@@ -52,6 +52,12 @@ type Config struct {
 	// AnalysisWorkerAudience is the audience the worker's projected token is
 	// minted for; set exactly when AnalysisWorker is.
 	AnalysisWorkerAudience string
+	// RunChatWorker is the service account bound to every run's conversations,
+	// in the same form, and RunChatWorkerAudience the audience its token is
+	// minted for; set together or not at all, empty admits no worker, and
+	// sending a message answers 503. It differs from AnalysisWorker.
+	RunChatWorker         string
+	RunChatWorkerAudience string
 	// TemporalAddress, TemporalNamespace and StatsTaskQueue name where a
 	// spec's agent session runs, in plaintext; all set or none, and none
 	// starts no session.
@@ -141,16 +147,10 @@ func Load(getenv func(string) string) (*Config, error) {
 		everyMember = b
 	}
 
-	worker := strings.TrimSpace(getenv("ANALYSIS_WORKER"))
-	audience := strings.TrimSpace(getenv("ANALYSIS_WORKER_AUDIENCE"))
-	switch {
-	case worker != "" && !serviceAccount.MatchString(worker):
-		problems = append(problems, "ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "+strconv.Quote(worker)+")")
-	case (worker == "") != (audience == ""):
-		problems = append(problems, "ANALYSIS_WORKER and ANALYSIS_WORKER_AUDIENCE are set together or not at all")
-	case strings.HasPrefix(audience, "https://kubernetes.default.svc"):
-		// Every pod's automounted token carries the API server's audience.
-		problems = append(problems, "ANALYSIS_WORKER_AUDIENCE must be the API's own, not the cluster API server's")
+	worker, audience := workerPair(getenv, "ANALYSIS_WORKER", &problems)
+	runChatWorker, runChatAudience := workerPair(getenv, "RUN_CHAT_WORKER", &problems)
+	if worker != "" && worker == runChatWorker {
+		problems = append(problems, "RUN_CHAT_WORKER must differ from ANALYSIS_WORKER: each reply route refuses the other's agent")
 	}
 
 	temporal := []string{strings.TrimSpace(getenv("TEMPORAL_ADDRESS")), strings.TrimSpace(getenv("TEMPORAL_NAMESPACE")), strings.TrimSpace(getenv("STATS_TASK_QUEUE"))}
@@ -186,7 +186,25 @@ func Load(getenv func(string) string) (*Config, error) {
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+}
+
+// workerPair reads the service account name holds and the audience of its
+// token, held in name+"_AUDIENCE", and adds to problems what makes the pair
+// invalid.
+func workerPair(getenv func(string) string, name string, problems *[]string) (worker, audience string) {
+	worker = strings.TrimSpace(getenv(name))
+	audience = strings.TrimSpace(getenv(name + "_AUDIENCE"))
+	switch {
+	case worker != "" && !serviceAccount.MatchString(worker):
+		*problems = append(*problems, name+" must be system:serviceaccount:<namespace>:<name> (got "+strconv.Quote(worker)+")")
+	case (worker == "") != (audience == ""):
+		*problems = append(*problems, name+" and "+name+"_AUDIENCE are set together or not at all")
+	case strings.HasPrefix(audience, "https://kubernetes.default.svc"):
+		// Every pod's automounted token carries the API server's audience.
+		*problems = append(*problems, name+"_AUDIENCE must be the API's own, not the cluster API server's")
+	}
+	return worker, audience
 }
 
 // serviceAccount is a Kubernetes service account's username: a namespace and

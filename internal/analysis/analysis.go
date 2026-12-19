@@ -1,5 +1,5 @@
 // Package analysis serves the two AnalysisRoutes go/service leaves to the
-// service: SendAnalysisMessage, which wakes the spec's agent once the message
+// service: SendAnalysisChatMessage, which wakes the spec's agent once the message
 // is stored, and CreateAnalysis, which starts the Analysis's worker. Its
 // Reaper posts Failed an Analysis whose worker ends, or never starts, without
 // posting. go/service serves the rest of AnalysisRoutes; Mount puts the two
@@ -27,7 +27,7 @@ type Config struct {
 	Store store.Store
 	// Analyses holds specs, their conversations and analyses.
 	Analyses store.Analyses
-	// Handlers serves the rest of AnalysisRoutes, SendAnalysisMessage's
+	// Handlers serves the rest of AnalysisRoutes, SendAnalysisChatMessage's
 	// store write among it.
 	Handlers *service.Handlers
 	// Now mints recorded; defaults to time.Now.
@@ -60,10 +60,10 @@ type Runner interface {
 type Agent interface {
 	// Wake starts the session of record's spec in sandbox, if none runs, and
 	// tells it of record.
-	Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) error
+	Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisChatMessage) error
 }
 
-// Routes serves SendAnalysisMessage and CreateAnalysis; Mount mounts only
+// Routes serves SendAnalysisChatMessage and CreateAnalysis; Mount mounts only
 // those.
 type Routes struct {
 	server.UnimplementedAnalysisRoutes
@@ -80,11 +80,11 @@ func New(cfg Config) *Routes {
 	return &Routes{cfg: cfg}
 }
 
-// SendAnalysisMessage is go/service's, then tells the spec's agent of the
+// SendAnalysisChatMessage is go/service's, then tells the spec's agent of the
 // stored message. A session's sandbox never changes once it opens, so the
 // store's read after the write is the one the write opened or found.
-func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessageSendRequest) (*v1.AnalysisMessage, error) {
-	record, err := r.cfg.Handlers.SendAnalysisMessage(ctx, req)
+func (r *Routes) SendAnalysisChatMessage(ctx context.Context, req *v1.AnalysisChatMessageSendRequest) (*v1.AnalysisChatMessage, error) {
+	record, err := r.cfg.Handlers.SendAnalysisChatMessage(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,7 @@ func (r *Routes) SendAnalysisMessage(ctx context.Context, req *v1.AnalysisMessag
 // wake tells the spec's agent of the stored message. The message stands
 // whether or not it hears: a failure is logged, and the send answers as
 // stored.
-func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) {
+func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisChatMessage) {
 	if r.cfg.Agent == nil {
 		return
 	}

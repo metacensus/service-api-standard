@@ -76,12 +76,24 @@ func run(logger *slog.Logger) int {
 			return 1
 		}
 	}
-	var reviewer worker.Reviewer
+	var analysisWorker, runChatWorker *worker.Binding
 	if cfg.AnalysisWorker != "" {
-		if reviewer, err = worker.InCluster(cfg.AnalysisWorkerAudience); err != nil {
+		reviewer, err := worker.InCluster(cfg.AnalysisWorkerAudience)
+		if err != nil {
 			logger.Error("refusing to start", slog.String("error", err.Error()))
 			return 1
 		}
+		b := worker.AnalysisBinding(cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, svc.Analyses.(worker.Scope))
+		analysisWorker = &b
+	}
+	if cfg.RunChatWorker != "" {
+		reviewer, err := worker.InCluster(cfg.RunChatWorkerAudience)
+		if err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+		b := worker.RunChatBinding(cfg.RunChatWorker, cfg.RunChatWorkerAudience, reviewer)
+		runChatWorker = &b
 	}
 	var (
 		agent  analysis.Agent
@@ -104,7 +116,7 @@ func run(logger *slog.Logger) int {
 			reaping.Wait()
 		}()
 	}
-	if err := server.New(cfg.Port, api(svc, cfg.AnalysisWorker, cfg.AnalysisWorkerAudience, reviewer, agent, runner, logger), logger).Run(ctx); err != nil {
+	if err := server.New(cfg.Port, api(svc, analysisWorker, runChatWorker, agent, runner, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -161,6 +173,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		Protocols:       postgres.NewProtocols(pool),
 		Reviews:         postgres.NewReviews(pool),
 		Runs:            postgres.NewRuns(pool),
+		RunChats:        postgres.NewRunChats(pool),
 		Analyses:        postgres.NewAnalyses(pool),
 		DeviceLinks:     postgres.NewDeviceLinks(pool, policy, postgres.DeviceLinksConfig{Now: now}),
 		Resolver:        service.Resolvers{provider, doiProvider},
@@ -176,13 +189,24 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 
 // api is svc's handlers, with the analysis routes go/service leaves to this
 // service served by internal/analysis. Agent, when set, is woken by each
-// member's message; runner, when set, starts each Analysis. A worker, when
-// identity is set, is bound to every spec's session and every Analysis
-// started, verified by reviewer for audience.
-func api(svc service.Config, identity, audience string, reviewer worker.Reviewer, agent analysis.Agent, runner analysis.Runner, logger *slog.Logger) analysis.Mount {
+// member's message; runner, when set, starts each Analysis. Each worker, when
+// set, is bound as its Binding says: the analysis worker to every spec's
+// session and every Analysis started, the run chat worker to every run's
+// conversations.
+func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agent analysis.Agent, runner analysis.Runner, logger *slog.Logger) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
-	if identity != "" {
-		admit = (&worker.Admission{Identity: identity, Audience: audience, Reviewer: reviewer, Users: svc.Sessions, Scope: svc.Analyses.(worker.Scope)}).Middleware
+	var identity string
+	var bindings []worker.Binding
+	if analysisWorker != nil {
+		identity = analysisWorker.Identity
+		bindings = append(bindings, *analysisWorker)
+	}
+	if runChatWorker != nil {
+		svc.RunWorker = runChatWorker.Identity
+		bindings = append(bindings, *runChatWorker)
+	}
+	if len(bindings) > 0 {
+		admit = (&worker.Admission{Bindings: bindings, Users: svc.Sessions}).Middleware
 		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
 		svc.Store = worker.Members{Store: svc.Store}
 	}

@@ -50,8 +50,8 @@ func (s *fakeClient) DescribeWorkflowExecution(_ context.Context, id, _ string) 
 }
 
 func TestWorkers_Wake(t *testing.T) {
-	record := &v1.AnalysisMessage{TopicId: "topc:1", AnalysisSpecId: "analysisspec:1", Seq: 3, Text: "why?"}
-	spec := &v1.AnalysisMessageListRequest{TopicId: "topc:1", AnalysisSpecId: "analysisspec:1"}
+	record := &v1.AnalysisChatMessage{TopicId: "topc:1", AnalysisSpecId: "analysisspec:1", Seq: 3, Text: "why?"}
+	spec := &v1.AnalysisChatMessageListRequest{TopicId: "topc:1", AnalysisSpecId: "analysisspec:1"}
 	cases := []struct {
 		name     string
 		sandbox  v1.AnalysisSandbox_Kind
@@ -80,7 +80,7 @@ func TestWorkers_Wake(t *testing.T) {
 			if st.id != "analysis-session/analysisspec:1" || st.options.ID != st.id || st.options.TaskQueue != "stats" || st.workflow != tc.workflow || st.signal != "message" {
 				t.Errorf("call = %s %+v %s %s, want the spec's session on stats", st.id, st.options, st.workflow, st.signal)
 			}
-			after := proto.Clone(spec).(*v1.AnalysisMessageListRequest)
+			after := proto.Clone(spec).(*v1.AnalysisChatMessageListRequest)
 			after.After = 2
 			if !proto.Equal(st.signalArg.(proto.Message), after) || !proto.Equal(st.input.(proto.Message), spec) {
 				t.Errorf("signal %v, input %v, want %v and %v", st.signalArg, st.input, after, spec)

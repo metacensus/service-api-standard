@@ -12,7 +12,7 @@ import (
 )
 
 // Served are the RPCs Routes serves in place of go/service's.
-var Served = []string{"SendAnalysisMessage", "CreateAnalysis"}
+var Served = []string{"SendAnalysisChatMessage", "CreateAnalysis"}
 
 // served are Served's routes, by "METHOD pattern"; a name the manifest does
 // not hold is a panic, so a renamed RPC fails the build's tests.
@@ -29,12 +29,12 @@ var served = func() map[string]bool {
 	return out
 }()
 
-// admitted are the analysis and run routes, by "METHOD pattern", each to its
+// admitted are the analysis, run and run chat routes, by "METHOD pattern", each to its
 // RPC: the routes Mount.Admit wraps.
 var admitted = func() map[string]string {
 	out := map[string]string{}
 	for _, r := range routes.Routes {
-		if r.Service == "AnalysisRoutes" || r.Service == "RunRoutes" {
+		if r.Service == "AnalysisRoutes" || r.Service == "RunRoutes" || r.Service == "RunChatRoutes" {
 			out[r.Method+" "+r.Prefix+r.Path] = r.RPC
 		}
 	}
@@ -48,7 +48,7 @@ type Mount struct {
 	Handlers *service.Handlers
 	Routes   *Routes
 	Sessions auth.Sessions
-	// Admit, when set, wraps each analysis and run route, outside the
+	// Admit, when set, wraps each analysis, run and run chat route, outside the
 	// session middleware, given the route's RPC: worker.Admission.Middleware.
 	Admit func(rpc string) func(http.Handler) http.Handler
 }

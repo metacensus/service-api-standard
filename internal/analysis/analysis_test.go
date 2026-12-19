@@ -45,7 +45,7 @@ func (fakeStore) GetMember(_ context.Context, _, userID string) (*v1.Member, err
 // is sent, opened in session.
 type fakeAnalyses struct {
 	store.Analyses
-	sent []*v1.AnalysisMessage
+	sent []*v1.AnalysisChatMessage
 	// session is the sandbox the spec's session opens in; StatsPython by
 	// default.
 	session v1.AnalysisSandbox_Kind
@@ -60,7 +60,7 @@ func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ ui
 	return &v1.AnalysisSpec{Id: specID, Sandbox: v1.AnalysisSandbox_StatsPython}, nil
 }
 
-func (f *fakeAnalyses) SendAnalysisMessage(_ context.Context, m *v1.AnalysisMessage) error {
+func (f *fakeAnalyses) SendAnalysisChatMessage(_ context.Context, m *v1.AnalysisChatMessage) error {
 	f.sent = append(f.sent, m)
 	m.Seq = uint32(len(f.sent))
 	return nil
@@ -121,22 +121,22 @@ func TestMapErr(t *testing.T) {
 
 // agent records each wake and the sandbox it names, and fails with err.
 type agent struct {
-	woke    []*v1.AnalysisMessage
+	woke    []*v1.AnalysisChatMessage
 	sandbox v1.AnalysisSandbox_Kind
 	err     error
 }
 
-func (a *agent) Wake(_ context.Context, sandbox v1.AnalysisSandbox_Kind, m *v1.AnalysisMessage) error {
+func (a *agent) Wake(_ context.Context, sandbox v1.AnalysisSandbox_Kind, m *v1.AnalysisChatMessage) error {
 	a.woke = append(a.woke, m)
 	a.sandbox = sandbox
 	return a.err
 }
 
-func TestSendAnalysisMessage_WakesTheAgent(t *testing.T) {
-	send := &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}
+func TestSendAnalysisChatMessage_WakesTheAgent(t *testing.T) {
+	send := &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}
 	cases := []struct {
 		name       string
-		req        *v1.AnalysisMessageSendRequest
+		req        *v1.AnalysisChatMessageSendRequest
 		caller     string
 		session    v1.AnalysisSandbox_Kind // the sandbox the session opened in
 		sessionErr error
@@ -149,7 +149,7 @@ func TestSendAnalysisMessage_WakesTheAgent(t *testing.T) {
 		{"success - the session's sandbox, not the spec's", send, member, v1.AnalysisSandbox_StatsR, nil, nil, "", 1, ""},
 		{"success - an agent that fails leaves the send stored, and is logged", send, member, v1.AnalysisSandbox_StatsPython, nil, errors.New("temporal down"), "", 1, "analysis_agent_unwoken"},
 		{"success - a session that cannot be read leaves the send stored, and is logged", send, member, v1.AnalysisSandbox_StatsPython, errors.New("db down"), nil, "", 0, "analysis_session_unread"},
-		{"error - a refused send wakes nothing", &v1.AnalysisMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID}, member, v1.AnalysisSandbox_StatsPython, nil, nil, "message_invalid", 0, ""},
+		{"error - a refused send wakes nothing", &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID}, member, v1.AnalysisSandbox_StatsPython, nil, nil, "message_invalid", 0, ""},
 		{"error - a non-member's send wakes nothing", send, worker, v1.AnalysisSandbox_StatsPython, nil, nil, "not_member", 0, ""},
 	}
 	for _, tc := range cases {
@@ -163,7 +163,7 @@ func TestSendAnalysisMessage_WakesTheAgent(t *testing.T) {
 				Agent:    ag,
 				Logger:   slog.New(slog.NewJSONHandler(&logs, nil)),
 			})
-			got, err := r.SendAnalysisMessage(as(t, tc.caller), tc.req)
+			got, err := r.SendAnalysisChatMessage(as(t, tc.caller), tc.req)
 			if code(err) != tc.want {
 				t.Fatalf("code = %q, want %q", code(err), tc.want)
 			}
