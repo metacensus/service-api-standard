@@ -55,10 +55,8 @@ func holds(p *v1.Publication, id *v1.Identifier) bool {
 	return slices.ContainsFunc(p.GetIdentifiers(), func(have *v1.Identifier) bool { return proto.Equal(have, id) })
 }
 
-// holdRun creates, as the member, a run of the topic whose schema version
-// "s001" has an entity "arm" with the fields outcome, exposure and comparator,
-// each drawing on the vocabulary "arm.value" that holds the entry "yes", and
-// returns it. A spec's selection names it through selection.
+// holdRun creates the run an analysis spec selects from: the spec checks
+// refuse a selection that names no run the topic holds.
 func holdRun(t *testing.T, ts *httptest.Server, token, topicID string) *v1.Run {
 	t.Helper()
 	var run v1.Run
@@ -82,7 +80,6 @@ func holdRun(t *testing.T, ts *httptest.Server, token, topicID string) *v1.Run {
 	return &run
 }
 
-// selection is a selection over the run holdRun made, filtering each field on "yes".
 func selection(run *v1.Run) *v1.AnalysisSelection {
 	in := func(field string) *v1.AnalysisFilter {
 		return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
