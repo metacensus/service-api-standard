@@ -192,6 +192,75 @@ func (r *Runs) ListJudgments(ctx context.Context, topicID, runID, userID, itemKe
 		runID, topicID, userID, itemKey)
 }
 
+func (r *Runs) GetApprovedRun(ctx context.Context, topicID, runID string, revision uint32) (*v1.ApprovedRun, error) {
+	const op = "GetApprovedRun"
+	var held bool
+	if err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM runs WHERE id = $1 AND topic_id = $2)`, runID, topicID).Scan(&held); err != nil {
+		return nil, fail(op, err)
+	}
+	if !held {
+		return nil, store.NotFound
+	}
+	if revision == 0 {
+		latest, err := one(ctx, r.pool, op, &v1.ApprovedRun{}, `SELECT record FROM approved_runs WHERE run_id = $1 ORDER BY revision DESC LIMIT 1`, runID)
+		if store.KindOf(err) == store.NotFound {
+			return &v1.ApprovedRun{TopicId: topicID, RunId: runID}, nil
+		}
+		return latest, err
+	}
+	return one(ctx, r.pool, op, &v1.ApprovedRun{}, `SELECT record FROM approved_runs WHERE run_id = $1 AND revision = $2`, runID, int64(revision))
+}
+
+// UpdateApprovedRun checks the revision and stores the next one in one
+// transaction that holds the run's row, so saves of one run take turns.
+func (r *Runs) UpdateApprovedRun(ctx context.Context, record *v1.ApprovedRun, expectedRevision uint32) error {
+	const op = "UpdateApprovedRun"
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		if err := lockRun(ctx, tx, record.GetTopicId(), record.GetRunId()); err != nil {
+			return err
+		}
+		var complete bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_review_sets WHERE run_id = $1 AND paper_id = '')`, record.GetRunId()).Scan(&complete); err != nil {
+			return err
+		}
+		if !complete {
+			return store.Incomplete
+		}
+		latest, err := latestApproved(ctx, tx, record.GetRunId())
+		if err != nil {
+			return err
+		}
+		if latest != expectedRevision {
+			return store.StaleRevision
+		}
+		next := proto.Clone(record).(*v1.ApprovedRun)
+		next.Revision = expectedRevision + 1
+		doc, err := contract.Marshal(next)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO approved_runs (run_id, revision, record) VALUES ($1, $2, $3)`, next.GetRunId(), int64(next.GetRevision()), doc); err != nil {
+			return err
+		}
+		record.Revision = next.GetRevision()
+		return nil
+	}))
+}
+
+// lockRun locks the topic's run row until the transaction ends; NotFound if
+// the topic holds no such run.
+func lockRun(ctx context.Context, tx pgx.Tx, topicID, runID string) error {
+	var id string
+	return tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 AND topic_id = $2 FOR UPDATE`, runID, topicID).Scan(&id)
+}
+
+// latestApproved is the run's latest approved revision, 0 when none is saved.
+func latestApproved(ctx context.Context, tx pgx.Tx, runID string) (uint32, error) {
+	var latest uint32
+	err := tx.QueryRow(ctx, `SELECT COALESCE(max(revision), 0) FROM approved_runs WHERE run_id = $1`, runID).Scan(&latest)
+	return latest, err
+}
+
 // write inserts record under its run in one transaction that holds the run's
 // row, so the writes of one run take turns and none lands once the run is
 // complete. insert takes args, then record's document last. NotFound if the
@@ -205,8 +274,7 @@ func (r *Runs) write(ctx context.Context, op, topicID, runID string, record prot
 		// The lock and the check are two statements: under Read Committed the
 		// check's snapshot is taken after the lock is granted, so it sees a
 		// run-wide set the writer before it committed.
-		var id string
-		if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 AND topic_id = $2 FOR UPDATE`, runID, topicID).Scan(&id); err != nil {
+		if err := lockRun(ctx, tx, topicID, runID); err != nil {
 			return err
 		}
 		var complete bool

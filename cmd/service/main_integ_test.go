@@ -23,9 +23,11 @@ import (
 	contract "github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
+	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/metacensus/service-api-standard/internal/config"
@@ -80,7 +82,7 @@ func TestServiceConfig(t *testing.T) {
 	}))
 	t.Cleanup(doiFake.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
-	ts := httptest.NewServer(server.New(0, api(cfg, "", "", nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -276,14 +278,14 @@ func TestServiceConfig(t *testing.T) {
 		specID := spec(v1.AnalysisSandbox_StatsPython)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(specID)
 
-		var sent v1.AnalysisMessage
-		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "why these studies?"}, http.StatusOK, &sent)
+		var sent v1.AnalysisChatMessage
+		call(t, ts, specPath+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "why these studies?"}, http.StatusOK, &sent)
 		var self v1.UserSigned
 		call(t, ts, "/self", token, nil, http.StatusOK, &self)
-		if sent.GetSeq() != 1 || sent.GetRole() != v1.AnalysisMessage_Member || sent.GetUserId() != self.GetId() {
+		if sent.GetSeq() != 1 || sent.GetRole() != v1.AnalysisChatMessage_Member || sent.GetUserId() != self.GetId() {
 			t.Errorf("sent = %v, want seq 1 from the member %s", &sent, self.GetId())
 		}
-		var listed v1.AnalysisMessageList
+		var listed v1.AnalysisChatMessageList
 		call(t, ts, specPath+"/message", token, nil, http.StatusOK, &listed)
 		if len(listed.GetItems()) != 1 || !proto.Equal(listed.GetItems()[0], &sent) {
 			t.Errorf("listed = %v, want the sent message alone", &listed)
@@ -294,14 +296,14 @@ func TestServiceConfig(t *testing.T) {
 		}
 
 		call(t, ts, specPath+"/message", "", nil, http.StatusUnauthorized, nil)
-		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "posing as the agent"}, http.StatusForbidden, nil)
-		call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: " "}, http.StatusBadRequest, nil)
+		call(t, ts, specPath+"/reply", token, &v1.AnalysisChatMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "posing as the agent"}, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: " "}, http.StatusBadRequest, nil)
 		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: specID, ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsR, Selection: &v1.AnalysisSelection{
 			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
 		}}, http.StatusConflict, nil)
 
 		bare := spec(v1.AnalysisSandbox_Unspecified)
-		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(bare)+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: bare, Text: "hello"}, http.StatusConflict, nil)
+		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(bare)+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: bare, Text: "hello"}, http.StatusConflict, nil)
 	})
 
 	t.Run("success - a review route is served behind a session", func(t *testing.T) {
@@ -321,27 +323,45 @@ func TestServiceConfig(t *testing.T) {
 	})
 }
 
-// reviewer authenticates workerToken as the stats agent and refuses the rest.
-type reviewer struct{}
+// reviewer authenticates token as identity and refuses the rest.
+type reviewer struct{ token, identity string }
 
-func (reviewer) Review(_ context.Context, token string) (string, error) {
-	if token == workerToken {
-		return statsAgent, nil
+func (r reviewer) Review(_ context.Context, token string) (string, error) {
+	if token == r.token {
+		return r.identity, nil
 	}
 	return "", worker.ErrRefused
 }
 
 const (
-	statsAgent = "system:serviceaccount:staging:stats-agent"
-	audience   = "service-api-standard"
+	statsAgent   = "system:serviceaccount:staging:stats-agent"
+	audience     = "service-api-standard"
+	runChatAgent = "system:serviceaccount:staging:run-chat-agent"
+	chatAudience = "service-api-standard-run-chat"
 )
 
-// workerToken carries the claims of the worker's projected token, unsigned:
-// reviewer stands in for the signature's check.
-var workerToken = func() string {
-	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": statsAgent, "exp": time.Now().Add(time.Hour).Unix()})
+// projected is a worker's projected token for audience, unsigned: a reviewer
+// stands in for the signature's check.
+func projected(identity, audience string) string {
+	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": identity, "exp": time.Now().Add(time.Hour).Unix()})
 	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
-}()
+}
+
+// The two agents' tokens, and the bindings that admit them.
+var (
+	workerToken  = projected(statsAgent, audience)
+	runChatToken = projected(runChatAgent, chatAudience)
+)
+
+func analysisWorker(scope worker.Scope) *worker.Binding {
+	b := worker.AnalysisBinding(statsAgent, audience, reviewer{workerToken, statsAgent}, scope)
+	return &b
+}
+
+func runChatWorker() *worker.Binding {
+	b := worker.RunChatBinding(runChatAgent, chatAudience, reviewer{runChatToken, runChatAgent})
+	return &b
+}
 
 // runner runs every sandbox, and records each Analysis it starts.
 type runner struct{ started []string }
@@ -359,7 +379,7 @@ func (r *runner) Start(_ context.Context, a *v1.Analysis) error {
 func TestWorkerAdmission(t *testing.T) {
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
 	rn := &runner{}
-	ts := httptest.NewServer(server.New(0, api(cfg, statsAgent, audience, reviewer{}, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, analysisWorker(cfg.Analyses.(worker.Scope)), nil, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -383,10 +403,10 @@ func TestWorkerAdmission(t *testing.T) {
 		Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
 	}}, http.StatusOK, &spec)
 	specPath := topicPath + "/analysis-spec/" + url.PathEscape(spec.GetId())
-	call(t, ts, specPath+"/message", token, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "why?"}, http.StatusOK, nil)
+	call(t, ts, specPath+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "why?"}, http.StatusOK, nil)
 
 	t.Run("success - the worker reads the conversation and the spec", func(t *testing.T) {
-		var listed v1.AnalysisMessageList
+		var listed v1.AnalysisChatMessageList
 		call(t, ts, specPath+"/message", workerToken, nil, http.StatusOK, &listed)
 		if len(listed.GetItems()) != 1 {
 			t.Errorf("listed = %v, want the member's message", &listed)
@@ -395,9 +415,9 @@ func TestWorkerAdmission(t *testing.T) {
 	})
 
 	t.Run("success - the worker's reply is the agent's", func(t *testing.T) {
-		var reply v1.AnalysisMessage
-		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
-		if reply.GetSeq() != 2 || reply.GetRole() != v1.AnalysisMessage_Agent || reply.GetUserId() != "" {
+		var reply v1.AnalysisChatMessage
+		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisChatMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
+		if reply.GetSeq() != 2 || reply.GetRole() != v1.AnalysisChatMessage_Agent || reply.GetUserId() != "" {
 			t.Errorf("reply = %v, want seq 2 from the agent, naming no user", &reply)
 		}
 	})
@@ -443,7 +463,7 @@ func TestWorkerAdmission(t *testing.T) {
 		}
 		call(t, ts, topicPath+"/analysis/"+url.PathEscape(unopened), workerToken, &v1.AnalysisUpdateRequest{TopicId: held.GetId(), AnalysisId: unopened}, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/run/"+url.PathEscape(store.NewID(store.RunID))+"/result", workerToken, nil, http.StatusForbidden, nil)
-		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/message", workerToken, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "hi"}, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/analysis-spec", workerToken, nil, http.StatusForbidden, nil)
 		call(t, ts, topicPath+"/run", workerToken, nil, http.StatusForbidden, nil)
 		call(t, ts, "/self", workerToken, nil, http.StatusUnauthorized, nil)
@@ -454,7 +474,181 @@ func TestWorkerAdmission(t *testing.T) {
 	})
 
 	t.Run("error - a member's reply", func(t *testing.T) {
-		call(t, ts, specPath+"/reply", token, &v1.AnalysisMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "posing"}, http.StatusForbidden, nil)
+		call(t, ts, specPath+"/reply", token, &v1.AnalysisChatMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "posing"}, http.StatusForbidden, nil)
+	})
+}
+
+// runWorld is a member's topic holding a finished run of one paper, which
+// extracted one row with one cell.
+type runWorld struct {
+	ts      *httptest.Server
+	cfg     service.Config
+	token   string // the member's
+	userID  string
+	topicID string
+	runID   string
+	paperID string
+	cell    *v1.AnalysisCell
+}
+
+// newRunWorld serves the API with the analysis agent bound, the run chat agent
+// bound, both or neither.
+func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
+	t.Helper()
+	pool := pgtest.Fresh(t)
+	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	var analysisBinding, runChatBinding *worker.Binding
+	if analysis {
+		analysisBinding = analysisWorker(cfg.Analyses.(worker.Scope))
+	}
+	if runChat {
+		runChatBinding = runChatWorker()
+	}
+	ts := httptest.NewServer(server.New(0, api(cfg, analysisBinding, runChatBinding, nil, &runner{}, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@runchat.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{
+		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+	}, http.StatusOK, &session)
+	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
+	interp, sig = me.Sign(topic)
+	var held v1.TopicSigned
+	call(t, ts, "/topic", session.GetToken(), &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}, http.StatusOK, &held)
+	var self v1.UserSigned
+	call(t, ts, "/self", session.GetToken(), nil, http.StatusOK, &self)
+
+	w := &runWorld{ts: ts, cfg: cfg, token: session.GetToken(), userID: self.GetId(), topicID: held.GetId(),
+		runID: store.NewID(store.RunID), paperID: store.NewID(store.PaperID), cell: &v1.AnalysisCell{RowId: "batch/1", Field: "label"}}
+	// The run is finished: its seal is held, and so is its run-wide review set.
+	ctx := t.Context()
+	if err := cfg.Runs.CreateRun(ctx, &v1.Run{Id: w.runID, TopicId: w.topicID, Seal: &v1.Seal{},
+		Papers: []*v1.RunPaper{{PaperId: w.paperID, Outcome: v1.RunPaper_Extracted}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Runs.CreateResult(ctx, &v1.Result{Id: store.NewID(store.ResultID), TopicId: w.topicID, RunId: w.runID, PaperId: w.paperID,
+		Rows: []*v1.ResultRow{{Entity: "batch", Key: w.cell.GetRowId(), Cells: []*v1.ResultCell{{Field: w.cell.GetField()}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO run_review_sets (id, run_id, paper_id, record) VALUES ($1, $2, '', '{}')`, store.NewID(store.ReviewSetID), w.runID); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (w *runWorld) path(rest string) string {
+	return "/topic/" + url.PathEscape(w.topicID) + "/run/" + url.PathEscape(w.runID) + rest
+}
+
+// removal is the proposed removal of the run's paper, acted by the member.
+func (w *runWorld) removal(acts ...v1.Provenance_Act) *v1.ApprovedRun_Removal {
+	r := &v1.ApprovedRun_Removal{PaperId: w.paperID, Why: "A different population."}
+	for _, act := range acts {
+		r.Acts = append(r.Acts, &v1.Provenance{Producer: &v1.Producer{UserId: w.userID}, Act: act, Time: timestamppb.Now()})
+	}
+	return r
+}
+
+// With no agent bound to the run's conversations, a send answers 503 and the
+// conversation stays empty.
+func TestRunChat_NoWorker(t *testing.T) {
+	w := newRunWorld(t, false, false)
+	call(t, w.ts, w.path("/message"), w.token, &v1.RunChatMessageSendRequest{TopicId: w.topicID, RunId: w.runID, Text: "why?"}, http.StatusServiceUnavailable, nil)
+	var listed v1.RunChatMessageList
+	call(t, w.ts, w.path("/message"), w.token, nil, http.StatusOK, &listed)
+	if len(listed.GetItems()) != 0 {
+		t.Errorf("listed = %v, want an empty conversation", &listed)
+	}
+}
+
+// Served with no analysis agent bound, the run chat agent still holds its
+// side of a conversation, and the analysis agent's token is no session.
+func TestRunChat_AgentAlone(t *testing.T) {
+	w := newRunWorld(t, false, true)
+	call(t, w.ts, w.path("/message"), w.token, &v1.RunChatMessageSendRequest{TopicId: w.topicID, RunId: w.runID, Text: "why?"}, http.StatusOK, nil)
+	var listed v1.RunChatMessageList
+	call(t, w.ts, w.path("/message?userId="+url.QueryEscape(w.userID)), runChatToken, nil, http.StatusOK, &listed)
+	if len(listed.GetItems()) != 1 {
+		t.Errorf("the agent listed %v, want the member's message", &listed)
+	}
+	call(t, w.ts, w.path("/reply"), runChatToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "Because."}, http.StatusOK, nil)
+	call(t, w.ts, w.path("/reply"), workerToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "posing"}, http.StatusUnauthorized, nil)
+}
+
+// A member and the run chat agent hold a conversation, the agent proposing a
+// removal the member saves; and each agent reaches only its own routes.
+func TestRunChat_RoundTrip(t *testing.T) {
+	w := newRunWorld(t, true, true)
+	asked := &v1.RunChatMessageSendRequest{TopicId: w.topicID, RunId: w.runID, Text: "why is this paper in?", About: w.cell}
+	var sent v1.RunChatMessage
+	call(t, w.ts, w.path("/message"), w.token, asked, http.StatusOK, &sent)
+	if sent.GetSeq() != 1 || sent.GetRole() != v1.AnalysisChatMessage_Member || sent.GetUserId() != w.userID {
+		t.Errorf("sent = %v, want seq 1 from the member %s", &sent, w.userID)
+	}
+
+	agentList := w.path("/message?userId=" + url.QueryEscape(w.userID))
+	var listed v1.RunChatMessageList
+	call(t, w.ts, agentList, runChatToken, nil, http.StatusOK, &listed)
+	if len(listed.GetItems()) != 1 || !proto.Equal(listed.GetItems()[0], &sent) {
+		t.Errorf("the agent listed %v, want the member's message", &listed)
+	}
+	for _, rest := range []string{"", "/result", "/vocabulary", "/review-set", "/judgment", "/approved-run"} {
+		call(t, w.ts, w.path(rest), runChatToken, nil, http.StatusOK, nil)
+	}
+
+	proposal := &v1.RunChatMessage_Proposal{Removed: []*v1.ApprovedRun_Removal{w.removal(v1.Provenance_Produced)}}
+	reply := &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "It studies another population.",
+		Cites: []*v1.AnalysisCell{w.cell}, Proposal: proposal}
+	var replied v1.RunChatMessage
+	call(t, w.ts, w.path("/reply"), runChatToken, reply, http.StatusOK, &replied)
+	if replied.GetSeq() != 2 || replied.GetRole() != v1.AnalysisChatMessage_Agent || replied.GetUserId() != w.userID {
+		t.Errorf("replied = %v, want seq 2 from the agent in the member's conversation", &replied)
+	}
+	call(t, w.ts, w.path("/message?after=1"), w.token, nil, http.StatusOK, &listed)
+	if len(listed.GetItems()) != 1 || !proto.Equal(listed.GetItems()[0], &replied) {
+		t.Errorf("the member listed %v after 1, want the reply with its cite and proposal", &listed)
+	}
+
+	var saved v1.ApprovedRun
+	call(t, w.ts, w.path("/approved-run"), w.token, &v1.ApprovedRunUpdateRequest{TopicId: w.topicID, RunId: w.runID,
+		Removed: []*v1.ApprovedRun_Removal{w.removal(v1.Provenance_Produced, v1.Provenance_Confirmed)}}, http.StatusOK, &saved)
+	if saved.GetRevision() != 1 || len(saved.GetRemoved()) != 1 {
+		t.Errorf("saved = %v, want revision 1 holding the removal", &saved)
+	}
+	var read v1.ApprovedRun
+	call(t, w.ts, w.path("/approved-run"), runChatToken, nil, http.StatusOK, &read)
+	if !proto.Equal(&read, &saved) {
+		t.Errorf("the agent read %v, want the saved %v", &read, &saved)
+	}
+	call(t, w.ts, w.path("/reply"), runChatToken, reply, http.StatusConflict, nil)
+
+	t.Run("error - each agent is refused the other's reply route", func(t *testing.T) {
+		call(t, w.ts, w.path("/reply"), workerToken, reply, http.StatusForbidden, nil)
+		call(t, w.ts, w.path("/message?userId="+url.QueryEscape(w.userID)), workerToken, nil, http.StatusForbidden, nil)
+		specPath := "/topic/" + url.PathEscape(w.topicID) + "/analysis-spec/" + url.PathEscape(store.NewID(store.AnalysisSpecID))
+		call(t, w.ts, specPath+"/reply", runChatToken, &v1.AnalysisChatMessageReplyRequest{TopicId: w.topicID, Text: "posing"}, http.StatusForbidden, nil)
+		call(t, w.ts, specPath+"/message", runChatToken, nil, http.StatusForbidden, nil)
+	})
+
+	t.Run("error - the run chat agent outside its list", func(t *testing.T) {
+		call(t, w.ts, w.path("/approved-run"), runChatToken, &v1.ApprovedRunUpdateRequest{TopicId: w.topicID, RunId: w.runID, ExpectedRevision: 1}, http.StatusForbidden, nil)
+		call(t, w.ts, w.path("/judgment"), runChatToken, &v1.JudgmentCreateRequest{TopicId: w.topicID, RunId: w.runID}, http.StatusForbidden, nil)
+		call(t, w.ts, w.path("/message"), runChatToken, asked, http.StatusForbidden, nil)
+		call(t, w.ts, "/topic/"+url.PathEscape(w.topicID)+"/analysis-spec", runChatToken, nil, http.StatusForbidden, nil)
+		call(t, w.ts, "/topic/"+url.PathEscape(w.topicID)+"/run", runChatToken, nil, http.StatusForbidden, nil)
+		call(t, w.ts, "/self", runChatToken, nil, http.StatusUnauthorized, nil)
+	})
+
+	t.Run("error - the analysis agent on the run chat's routes", func(t *testing.T) {
+		call(t, w.ts, w.path("/approved-run"), workerToken, nil, http.StatusForbidden, nil)
+		call(t, w.ts, w.path(""), workerToken, nil, http.StatusForbidden, nil)
+	})
+
+	t.Run("error - a member's reply", func(t *testing.T) {
+		call(t, w.ts, w.path("/reply"), w.token, reply, http.StatusForbidden, nil)
 	})
 }
 

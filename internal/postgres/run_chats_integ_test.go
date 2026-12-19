@@ -1,0 +1,57 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"testing"
+	"time"
+
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/store"
+
+	"github.com/metacensus/service-api-standard/internal/postgres"
+	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
+)
+
+// A reply whose proposal is on base 0, queued behind a save of revision 1,
+// is refused once that commits: the run's lock serializes them, and the check
+// after it reads the committed revision.
+func TestRunChats_ReplyQueuedBehindSaveIsStale(t *testing.T) {
+	ctx := t.Context()
+	pool := pgtest.Fresh(t)
+	runs, chats := postgres.NewRuns(pool), postgres.NewRunChats(pool)
+	runID, topicID, userID := store.NewID(store.RunID), store.NewID(store.TopicID), store.NewID(store.UserID)
+	if err := runs.CreateRun(ctx, &v1.Run{Id: runID, TopicId: topicID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chats.SendRunChatMessage(ctx, &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Role: v1.AnalysisChatMessage_Member, Text: "why?"}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM runs WHERE id = $1 FOR UPDATE`, runID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		done <- chats.ReplyRunChatMessage(ctx, &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Role: v1.AnalysisChatMessage_Agent,
+			Text: "because", Proposal: &v1.RunChatMessage_Proposal{BaseRevision: 0}})
+	}()
+	time.Sleep(300 * time.Millisecond) // let the reply queue on the run's lock
+	if _, err := tx.Exec(ctx, `INSERT INTO approved_runs (run_id, revision, record) VALUES ($1, 1, '{}')`, runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; store.KindOf(err) != store.StaleRevision {
+		t.Errorf("ReplyRunChatMessage queued behind a save = %v, want StaleRevision", err)
+	}
+	got, err := chats.ListRunChatMessages(ctx, topicID, runID, userID, 0)
+	if err != nil || len(got) != 1 {
+		t.Errorf("conversation = %v, %v, want the member's message alone", got, err)
+	}
+}

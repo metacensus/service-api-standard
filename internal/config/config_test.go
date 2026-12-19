@@ -78,6 +78,50 @@ func TestLoad(t *testing.T) {
 			wantProblems: []string{`ANALYSIS_WORKER must be system:serviceaccount:<namespace>:<name> (got "user:stats")`},
 		},
 		{
+			name: "success - the run chat worker and its audience, beside the analysis worker's",
+			override: map[string]string{
+				"ANALYSIS_WORKER": "system:serviceaccount:staging:stats-agent", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard",
+				"RUN_CHAT_WORKER": " system:serviceaccount:staging:run-chat-agent ", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard-run-chat",
+			},
+			want: &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"},
+				AnalysisWorker: "system:serviceaccount:staging:stats-agent", AnalysisWorkerAudience: "service-api-standard",
+				RunChatWorker: "system:serviceaccount:staging:run-chat-agent", RunChatWorkerAudience: "service-api-standard-run-chat"},
+		},
+		{
+			name:     "success - the run chat worker alone",
+			override: map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard"},
+			want: &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"},
+				RunChatWorker: "system:serviceaccount:staging:run-chat-agent", RunChatWorkerAudience: "service-api-standard"},
+		},
+		{
+			name:         "error - the run chat worker without its audience",
+			override:     map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent"},
+			wantProblems: []string{"RUN_CHAT_WORKER and RUN_CHAT_WORKER_AUDIENCE are set together or not at all"},
+		},
+		{
+			name:         "error - an audience without the run chat worker",
+			override:     map[string]string{"RUN_CHAT_WORKER_AUDIENCE": "service-api-standard"},
+			wantProblems: []string{"RUN_CHAT_WORKER and RUN_CHAT_WORKER_AUDIENCE are set together or not at all"},
+		},
+		{
+			name:         "error - the run chat worker's cluster API server audience",
+			override:     map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "https://kubernetes.default.svc.cluster.local"},
+			wantProblems: []string{"RUN_CHAT_WORKER_AUDIENCE must be the API's own, not the cluster API server's"},
+		},
+		{
+			name:         "error - a run chat worker that is not a service account",
+			override:     map[string]string{"RUN_CHAT_WORKER": "user:chat", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard"},
+			wantProblems: []string{`RUN_CHAT_WORKER must be system:serviceaccount:<namespace>:<name> (got "user:chat")`},
+		},
+		{
+			name: "error - one service account for both workers",
+			override: map[string]string{
+				"ANALYSIS_WORKER": "system:serviceaccount:staging:agent", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard",
+				"RUN_CHAT_WORKER": "system:serviceaccount:staging:agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard-run-chat",
+			},
+			wantProblems: []string{"RUN_CHAT_WORKER must differ from ANALYSIS_WORKER: each reply route refuses the other's agent"},
+		},
+		{
 			name:     "success - the stats agent's temporal",
 			override: map[string]string{"TEMPORAL_ADDRESS": " temporal-frontend.temporal.svc.cluster.local:7233 ", "TEMPORAL_NAMESPACE": "app-staging", "STATS_TASK_QUEUE": "stats"},
 			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, TemporalAddress: "temporal-frontend.temporal.svc.cluster.local:7233", TemporalNamespace: "app-staging", StatsTaskQueue: "stats"},

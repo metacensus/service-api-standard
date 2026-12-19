@@ -19,7 +19,7 @@ import (
 )
 
 // MessageSignal tells a session of a new message: an
-// AnalysisMessageListRequest whose after is the seq before it, so the
+// AnalysisChatMessageListRequest whose after is the seq before it, so the
 // session reads it and anything it missed.
 const MessageSignal = "message"
 
@@ -82,15 +82,15 @@ func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Workers, 
 }
 
 // Wake signal-with-starts the session of record's spec. The workflow's
-// input is the spec's AnalysisMessageListRequest, with after 0.
-func (w *Workers) Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisMessage) error {
+// input is the spec's AnalysisChatMessageListRequest, with after 0.
+func (w *Workers) Wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisChatMessage) error {
 	workflow, ok := SessionWorkflows[sandbox]
 	if !ok {
 		return fmt.Errorf("stats: no session workflow for sandbox %s", sandbox)
 	}
 	id := SessionWorkflowID(record.GetAnalysisSpecId())
-	spec := &v1.AnalysisMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId()}
-	signal := &v1.AnalysisMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId(), After: record.GetSeq() - 1}
+	spec := &v1.AnalysisChatMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId()}
+	signal := &v1.AnalysisChatMessageListRequest{TopicId: record.GetTopicId(), AnalysisSpecId: record.GetAnalysisSpecId(), After: record.GetSeq() - 1}
 	_, err := w.Client.SignalWithStartWorkflow(ctx, id, MessageSignal, signal,
 		client.StartWorkflowOptions{ID: id, TaskQueue: w.TaskQueue}, workflow, spec)
 	if err != nil {

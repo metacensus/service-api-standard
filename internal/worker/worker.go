@@ -1,12 +1,13 @@
-// Package worker admits the worker the service binds to specs' sessions and
-// to the Analyses it starts: its pod's projected Kubernetes service-account
-// token, bound to the API's audience and checked with a TokenReview, as
-// metacensus/library-api#280's Part B settles it. A verified worker carries
-// its kind on the request context, never in a string the caller sends, and
-// reaches only what Allowed and Reach name; every other analysis or run route,
-// and every other record, refuses it 403 not_member, and every other route
-// that takes a session 401, as the session middleware answers any token it
-// does not hold.
+// Package worker admits the two workers the service binds: the analysis
+// agent, bound to specs' sessions and to the Analyses the service starts, and
+// the run chat agent, bound to every run's conversations. Each is its pod's
+// projected Kubernetes service-account token, bound to the API's audience and
+// checked with a TokenReview, as metacensus/library-api#280's Part B settles
+// it. A verified worker carries its identity on the request context, never in
+// a string the caller sends, and reaches only what its Binding names; every
+// other analysis, run or run chat route, and every other record, refuses it
+// 403 not_member, and every other route that takes a session 401, as the
+// session middleware answers any token it does not hold.
 package worker
 
 import (
@@ -26,15 +27,18 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// Allowed are the RPCs a bound worker reaches; Reach says which records.
-var Allowed = map[string]bool{
-	"GetAnalysis":          true,
-	"GetAnalysisSpec":      true,
-	"ListResults":          true,
-	"GetResult":            true,
-	"ListAnalysisMessages": true,
-	"ReplyAnalysisMessage": true,
-	"UpdateAnalysis":       true,
+// analysisRPCs are the RPCs the analysis agent reaches; Reach says which
+// records.
+var analysisRPCs = []string{
+	"GetAnalysis", "GetAnalysisSpec", "ListResults", "GetResult",
+	"ListAnalysisChatMessages", "ReplyAnalysisChatMessage", "UpdateAnalysis",
+}
+
+// runChatRPCs are the RPCs the run chat agent reaches, on any run of any
+// topic: go/service checks the topic, the run and the member.
+var runChatRPCs = []string{
+	"GetRun", "ListResults", "GetResult", "ListVocabularies", "ListReviewSets", "ListJudgments",
+	"GetApprovedRun", "ListRunChatMessages", "ReplyRunChatMessage",
 }
 
 // ErrRefused is a token the reviewer does not authenticate for the audience.
@@ -75,18 +79,52 @@ type Scope interface {
 	Reaches(ctx context.Context, reach Reach) (bool, error)
 }
 
-// Admission admits Identity, verified by Reviewer, on the routes Allowed
-// names, for what Scope reaches.
-type Admission struct {
-	// Identity is the reviewed user the service binds to every spec's
-	// session and every Analysis: "system:serviceaccount:<namespace>:<name>".
+// Binding admits one identity, verified by Reviewer, on the routes its RPC
+// list names, for what Scope reaches.
+type Binding struct {
+	// Identity is the reviewed user the service binds:
+	// "system:serviceaccount:<namespace>:<name>".
 	Identity string
-	// Audience is the API's, the one Reviewer reviews a token for.
+	// Audience is the API's, the one Reviewer reviews this identity's token for.
 	Audience string
 	Reviewer Reviewer
+	// Allowed are the RPCs the identity reaches, and no others.
+	Allowed map[string]bool
+	// Scope says which records an Allowed RPC reaches; required.
+	Scope Scope
+}
+
+// AnalysisBinding binds the analysis agent, to what scope reaches on the
+// analysis agent's RPCs.
+func AnalysisBinding(identity, audience string, reviewer Reviewer, scope Scope) Binding {
+	return Binding{Identity: identity, Audience: audience, Reviewer: reviewer, Allowed: set(analysisRPCs), Scope: scope}
+}
+
+// RunChatBinding binds the run chat agent, to any run of any topic on the run
+// chat agent's RPCs.
+func RunChatBinding(identity, audience string, reviewer Reviewer) Binding {
+	return Binding{Identity: identity, Audience: audience, Reviewer: reviewer, Allowed: set(runChatRPCs), Scope: AnyRun{}}
+}
+
+// AnyRun is the Scope that reaches every record its RPC names: the run chat
+// agent's, whose topic, run and member go/service checks.
+type AnyRun struct{}
+
+func (AnyRun) Reaches(context.Context, Reach) (bool, error) { return true, nil }
+
+func set(rpcs []string) map[string]bool {
+	out := make(map[string]bool, len(rpcs))
+	for _, rpc := range rpcs {
+		out[rpc] = true
+	}
+	return out
+}
+
+// Admission admits the identities of its Bindings, each on its own.
+type Admission struct {
+	Bindings []Binding
 	// Users are the members' sessions, which a token resolves against first.
 	Users auth.Sessions
-	Scope Scope
 	// Now reads the clock a token's exp is held to; defaults to time.Now.
 	Now func() time.Time
 }
@@ -97,7 +135,7 @@ type ctxKey struct{}
 // only that one, and its identity.
 type admitted struct{ token, identity string }
 
-// Middleware wraps a handler of the analysis or run routes; rpc is the one
+// Middleware wraps a handler of the analysis, run or run chat routes; rpc is the one
 // it serves. It runs before the session middleware.
 func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -111,20 +149,21 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if !a.mayBeWorker(token) {
+			b := a.bindingOf(token)
+			if b == nil {
 				next.ServeHTTP(w, r) // the session middleware answers 401
 				return
 			}
-			user, err := a.Reviewer.Review(r.Context(), token)
+			user, err := b.Reviewer.Review(r.Context(), token)
 			switch {
-			case errors.Is(err, ErrRefused), err == nil && user != a.Identity:
+			case errors.Is(err, ErrRefused), err == nil && user != b.Identity:
 				next.ServeHTTP(w, r) // the session middleware answers 401
 				return
 			case err != nil:
 				server.WriteError(w, unavailable(err))
 				return
 			}
-			reaches, err := a.reaches(r, rpc, user)
+			reaches, err := b.reaches(r, rpc)
 			switch {
 			case err != nil:
 				server.WriteError(w, unavailable(err))
@@ -138,20 +177,20 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 	}
 }
 
-// mayBeWorker reads token's claims unverified and reports whether it is
-// shaped as the worker's live token for the API's audience. It is a cheap
+// bindingOf reads token's claims unverified and returns the Binding whose
+// live token for the API's audience it is shaped as, or nil. It is a cheap
 // filter: a token that is not (a member's expired one, another service
 // account's, garbage) costs the cluster's API server no review. A crafted
 // token with the right aud, sub and exp still does; the TokenReview stays
 // the check.
-func (a *Admission) mayBeWorker(token string) bool {
+func (a *Admission) bindingOf(token string) *Binding {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return false
+		return nil
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return false
+		return nil
 	}
 	var claims struct {
 		Aud audiences `json:"aud"`
@@ -159,13 +198,21 @@ func (a *Admission) mayBeWorker(token string) bool {
 		Exp int64     `json:"exp"`
 	}
 	if json.Unmarshal(payload, &claims) != nil {
-		return false
+		return nil
 	}
 	now := time.Now
 	if a.Now != nil {
 		now = a.Now
 	}
-	return slices.Contains(claims.Aud, a.Audience) && claims.Sub == a.Identity && claims.Exp > now().Unix()
+	if claims.Exp <= now().Unix() {
+		return nil
+	}
+	for i := range a.Bindings {
+		if b := &a.Bindings[i]; claims.Sub == b.Identity && slices.Contains(claims.Aud, b.Audience) {
+			return b
+		}
+	}
+	return nil
 }
 
 // audiences is a JWT's aud, which is a string or an array of them.
@@ -180,13 +227,15 @@ func (au *audiences) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*[]string)(au))
 }
 
-// reaches reports whether a binding of the worker identity reaches rpc's
-// record.
-func (a *Admission) reaches(r *http.Request, rpc, identity string) (bool, error) {
-	if !Allowed[rpc] {
+// reaches reports whether the binding reaches rpc's record.
+func (b *Binding) reaches(r *http.Request, rpc string) (bool, error) {
+	if !b.Allowed[rpc] {
 		return false, nil
 	}
-	reach := Reach{Identity: identity, TopicID: r.PathValue("topicId")}
+	if b.Scope == nil {
+		return false, nil
+	}
+	reach := Reach{Identity: b.Identity, TopicID: r.PathValue("topicId")}
 	switch rpc {
 	case "GetAnalysis":
 		reach.AnalysisID = r.PathValue("analysisId")
@@ -201,7 +250,7 @@ func (a *Admission) reaches(r *http.Request, rpc, identity string) (bool, error)
 	default:
 		reach.SpecID = r.PathValue("analysisSpecId")
 	}
-	return a.Scope.Reaches(r.Context(), reach)
+	return b.Scope.Reaches(r.Context(), reach)
 }
 
 func unavailable(err error) *server.Error {

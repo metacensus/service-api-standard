@@ -31,14 +31,14 @@ func newConversation(t *testing.T, sandbox v1.AnalysisSandbox_Kind) *chat {
 	return c
 }
 
-func (c *chat) message(role v1.AnalysisMessage_Role, text string) *v1.AnalysisMessage {
-	return &v1.AnalysisMessage{TopicId: c.topicID, AnalysisSpecId: c.specID, Role: role, Text: text}
+func (c *chat) message(role v1.AnalysisChatMessage_Role, text string) *v1.AnalysisChatMessage {
+	return &v1.AnalysisChatMessage{TopicId: c.topicID, AnalysisSpecId: c.specID, Role: role, Text: text}
 }
 
 // send returns the message stored and the sandbox of the spec's session.
-func (c *chat) send(text string) (*v1.AnalysisMessage, v1.AnalysisSandbox_Kind, error) {
-	m := c.message(v1.AnalysisMessage_Member, text)
-	if err := c.as.SendAnalysisMessage(c.t.Context(), m); err != nil {
+func (c *chat) send(text string) (*v1.AnalysisChatMessage, v1.AnalysisSandbox_Kind, error) {
+	m := c.message(v1.AnalysisChatMessage_Member, text)
+	if err := c.as.SendAnalysisChatMessage(c.t.Context(), m); err != nil {
 		return m, v1.AnalysisSandbox_Unspecified, err
 	}
 	sandbox, err := c.as.AnalysisSessionSandbox(c.t.Context(), c.topicID, c.specID)
@@ -53,11 +53,11 @@ func (c *chat) revise(sandbox v1.AnalysisSandbox_Kind) error {
 	return err
 }
 
-func (c *chat) list(after uint32) []*v1.AnalysisMessage {
+func (c *chat) list(after uint32) []*v1.AnalysisChatMessage {
 	c.t.Helper()
-	got, err := c.as.ListAnalysisMessages(c.t.Context(), c.topicID, c.specID, after)
+	got, err := c.as.ListAnalysisChatMessages(c.t.Context(), c.topicID, c.specID, after)
 	if err != nil {
-		c.t.Fatalf("ListAnalysisMessages: %v", err)
+		c.t.Fatalf("ListAnalysisChatMessages: %v", err)
 	}
 	return got
 }
@@ -72,8 +72,8 @@ func TestAnalyses_Conversation(t *testing.T) {
 		if err != nil || sandbox != v1.AnalysisSandbox_StatsPython {
 			t.Fatalf("send = %s, %v, want the session opened in StatsPython", sandbox, err)
 		}
-		reply := c.message(v1.AnalysisMessage_Agent, "the third is a duplicate")
-		if err := c.as.ReplyAnalysisMessage(t.Context(), reply); err != nil {
+		reply := c.message(v1.AnalysisChatMessage_Agent, "the third is a duplicate")
+		if err := c.as.ReplyAnalysisChatMessage(t.Context(), reply); err != nil {
 			t.Fatal(err)
 		}
 		if first.GetSeq() != 1 || reply.GetSeq() != 2 {
@@ -82,7 +82,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 		if got := c.list(0); len(got) != 2 || got[0].GetText() != first.GetText() || got[1].GetSeq() != 2 {
 			t.Errorf("list(0) = %v, want both in seq order", got)
 		}
-		if got := c.list(1); len(got) != 1 || got[0].GetRole() != v1.AnalysisMessage_Agent {
+		if got := c.list(1); len(got) != 1 || got[0].GetRole() != v1.AnalysisChatMessage_Agent {
 			t.Errorf("list(1) = %v, want the reply alone", got)
 		}
 	})
@@ -106,7 +106,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 		if _, _, err := c.send("hello"); store.KindOf(err) != store.NotFound {
 			t.Errorf("send = %v, want NotFound", err)
 		}
-		if _, err := c.as.ListAnalysisMessages(t.Context(), c.topicID, c.specID, 0); store.KindOf(err) != store.NotFound {
+		if _, err := c.as.ListAnalysisChatMessages(t.Context(), c.topicID, c.specID, 0); store.KindOf(err) != store.NotFound {
 			t.Errorf("list = %v, want NotFound", err)
 		}
 	})
@@ -121,7 +121,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 
 	t.Run("error - a reply before the session opens has no bound worker", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
-		if err := c.as.ReplyAnalysisMessage(t.Context(), c.message(v1.AnalysisMessage_Agent, "hi")); store.KindOf(err) != store.NotRunner {
+		if err := c.as.ReplyAnalysisChatMessage(t.Context(), c.message(v1.AnalysisChatMessage_Agent, "hi")); store.KindOf(err) != store.NotRunner {
 			t.Errorf("reply = %v, want NotRunner", err)
 		}
 	})
@@ -132,9 +132,9 @@ func TestAnalyses_Conversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		propose := func(base uint32, sandbox v1.AnalysisSandbox_Kind) error {
-			m := c.message(v1.AnalysisMessage_Agent, "try this")
-			m.Proposal = &v1.AnalysisMessage_Proposal{BaseRevision: base, Sandbox: sandbox}
-			return c.as.ReplyAnalysisMessage(t.Context(), m)
+			m := c.message(v1.AnalysisChatMessage_Agent, "try this")
+			m.Proposal = &v1.AnalysisChatMessage_Proposal{BaseRevision: base, Sandbox: sandbox}
+			return c.as.ReplyAnalysisChatMessage(t.Context(), m)
 		}
 		cases := []struct {
 			name    string
@@ -217,7 +217,7 @@ func TestAnalyses_Reaches(t *testing.T) {
 			t.Fatal(err)
 		}
 		if open {
-			if err := as.SendAnalysisMessage(ctx, &v1.AnalysisMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
+			if err := as.SendAnalysisChatMessage(ctx, &v1.AnalysisChatMessage{TopicId: topicID, AnalysisSpecId: id, Text: "hi"}); err != nil {
 				t.Fatal(err)
 			}
 		}

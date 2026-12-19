@@ -95,12 +95,14 @@ func spec(id string) map[string]string {
 	return map[string]string{"topicId": "topic-1", "analysisSpecId": id}
 }
 
-func TestAllowed_InTheManifest(t *testing.T) {
-	for rpc := range Allowed {
-		if !slices.ContainsFunc(routes.Routes, func(r routes.Route) bool {
-			return r.RPC == rpc && (r.Service == "AnalysisRoutes" || r.Service == "RunRoutes")
-		}) {
-			t.Errorf("Allowed names %s, which no analysis or run route serves", rpc)
+func TestBindings_InTheManifest(t *testing.T) {
+	for name, rpcs := range map[string][]string{"the analysis agent": analysisRPCs, "the run chat agent": runChatRPCs} {
+		for _, rpc := range rpcs {
+			if !slices.ContainsFunc(routes.Routes, func(r routes.Route) bool {
+				return r.RPC == rpc && (r.Service == "AnalysisRoutes" || r.Service == "RunRoutes" || r.Service == "RunChatRoutes")
+			}) {
+				t.Errorf("%s reaches %s, which no analysis, run or run chat route serves", name, rpc)
+			}
 		}
 	}
 }
@@ -121,34 +123,34 @@ func TestAdmission_Middleware(t *testing.T) {
 		caller  string // the caller the session middleware resolves
 		reviews int    // the TokenReviews it costs
 	}{
-		{"success - the worker on an opened spec's conversation", "ListAnalysisMessages", spec("opened"), workerToken, http.StatusOK, "", identity, 1},
-		{"success - the worker posting its reply", "ReplyAnalysisMessage", spec("opened"), workerToken, http.StatusOK, "", identity, 1},
+		{"success - the worker on an opened spec's conversation", "ListAnalysisChatMessages", spec("opened"), workerToken, http.StatusOK, "", identity, 1},
+		{"success - the worker posting its reply", "ReplyAnalysisChatMessage", spec("opened"), workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker reading an opened spec's analysis", "GetAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "of-opened"}, workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker reading a run an opened spec reads", "GetResult", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker on an opened spec's UpdateAnalysis, for go/service to refuse", "UpdateAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "of-opened"}, workerToken, http.StatusOK, "", identity, 1},
 		{"success - a token whose aud is a string", "GetAnalysisSpec", spec("opened"), audString, http.StatusOK, "", identity, 1},
-		{"success - a member passes through", "SendAnalysisMessage", spec("opened"), member.Access, http.StatusOK, "", "user-1", 0},
-		{"error - the worker on a spec with no session", "ListAnalysisMessages", spec("closed"), workerToken, http.StatusForbidden, "not_member", "", 1},
+		{"success - a member passes through", "SendAnalysisChatMessage", spec("opened"), member.Access, http.StatusOK, "", "user-1", 0},
+		{"error - the worker on a spec with no session", "ListAnalysisChatMessages", spec("closed"), workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on another topic", "GetAnalysisSpec", map[string]string{"topicId": "topic-2", "analysisSpecId": "opened"}, workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on a run no opened spec reads", "ListResults", map[string]string{"topicId": "topic-1", "runId": "other"}, workerToken, http.StatusForbidden, "not_member", "", 1},
-		{"error - the worker on a route its binding does not reach", "SendAnalysisMessage", spec("opened"), workerToken, http.StatusForbidden, "not_member", "", 1},
+		{"error - the worker on a route its binding does not reach", "SendAnalysisChatMessage", spec("opened"), workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on UpdateAnalysis of a spec with no session", "UpdateAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "other"}, workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on a run write", "CreateResult", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusForbidden, "not_member", "", 1},
-		{"error - another service account", "ListAnalysisMessages", spec("opened"), otherToken, http.StatusUnauthorized, "unauthenticated", "", 1},
-		{"error - a token the review refuses", "ListAnalysisMessages", spec("opened"), forged, http.StatusUnauthorized, "unauthenticated", "", 1},
-		{"error - a token that is no JWT, unreviewed", "ListAnalysisMessages", spec("opened"), "opaque", http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - a JWT whose payload is no JSON, unreviewed", "ListAnalysisMessages", spec("opened"), "h.worker.s", http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - a token for another audience, unreviewed", "ListAnalysisMessages", spec("opened"), otherAud, http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - a token for another subject, unreviewed", "ListAnalysisMessages", spec("opened"), otherSub, http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - an expired token, unreviewed", "ListAnalysisMessages", spec("opened"), expired, http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - a token with no exp, unreviewed", "ListAnalysisMessages", spec("opened"), noExp, http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - no token", "ListAnalysisMessages", spec("opened"), "", http.StatusUnauthorized, "unauthenticated", "", 0},
-		{"error - the review cannot be reached", "ListAnalysisMessages", spec("opened"), down, http.StatusServiceUnavailable, "unavailable", "", 1},
+		{"error - another service account", "ListAnalysisChatMessages", spec("opened"), otherToken, http.StatusUnauthorized, "unauthenticated", "", 1},
+		{"error - a token the review refuses", "ListAnalysisChatMessages", spec("opened"), forged, http.StatusUnauthorized, "unauthenticated", "", 1},
+		{"error - a token that is no JWT, unreviewed", "ListAnalysisChatMessages", spec("opened"), "opaque", http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - a JWT whose payload is no JSON, unreviewed", "ListAnalysisChatMessages", spec("opened"), "h.worker.s", http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - a token for another audience, unreviewed", "ListAnalysisChatMessages", spec("opened"), otherAud, http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - a token for another subject, unreviewed", "ListAnalysisChatMessages", spec("opened"), otherSub, http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - an expired token, unreviewed", "ListAnalysisChatMessages", spec("opened"), expired, http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - a token with no exp, unreviewed", "ListAnalysisChatMessages", spec("opened"), noExp, http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - no token", "ListAnalysisChatMessages", spec("opened"), "", http.StatusUnauthorized, "unauthenticated", "", 0},
+		{"error - the review cannot be reached", "ListAnalysisChatMessages", spec("opened"), down, http.StatusServiceUnavailable, "unavailable", "", 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rv := &reviewer{}
-			a := &Admission{Identity: identity, Audience: audience, Reviewer: rv, Users: users, Scope: scope{}, Now: func() time.Time { return now }}
+			a := &Admission{Bindings: []Binding{AnalysisBinding(identity, audience, rv, scope{})}, Users: users, Now: func() time.Time { return now }}
 			var caller string
 			h := a.Middleware(tc.rpc)(auth.Middleware(Sessions{users})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				caller, _ = auth.CallerFrom(r.Context())
@@ -193,7 +195,7 @@ func TestAdmission_AnalysisBinding(t *testing.T) {
 		{"success - its post once finished, for go/service to refuse", "UpdateAnalysis", analysis("finished"), "", http.StatusOK},
 		{"error - its spec at another revision", "GetAnalysisSpec", bound, "?revision=1", http.StatusForbidden},
 		{"error - its spec at its latest", "GetAnalysisSpec", bound, "", http.StatusForbidden},
-		{"error - its spec's conversation", "ListAnalysisMessages", bound, "", http.StatusForbidden},
+		{"error - its spec's conversation", "ListAnalysisChatMessages", bound, "", http.StatusForbidden},
 		{"error - another run", "ListResults", map[string]string{"topicId": "topic-1", "runId": "other"}, "", http.StatusForbidden},
 		{"error - its Analysis once finished", "GetAnalysis", analysis("finished"), "", http.StatusForbidden},
 		{"error - its run's write", "CreateResult", run, "", http.StatusForbidden},
@@ -201,7 +203,7 @@ func TestAdmission_AnalysisBinding(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			users := auth.NewMemorySessions()
-			a := &Admission{Identity: identity, Audience: audience, Reviewer: &reviewer{}, Users: users, Scope: scope{}, Now: func() time.Time { return now }}
+			a := &Admission{Bindings: []Binding{AnalysisBinding(identity, audience, &reviewer{}, scope{})}, Users: users, Now: func() time.Time { return now }}
 			h := a.Middleware(tc.rpc)(auth.Middleware(Sessions{users})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
 			req := httptest.NewRequest(http.MethodGet, "/"+tc.query, nil)
 			for k, v := range tc.path {
@@ -265,5 +267,89 @@ func TestMembers_GetMember(t *testing.T) {
 		if store.KindOf(err) != tc.want || (tc.want == "" && got.GetId() != identity) {
 			t.Errorf("%s: GetMember = %v, %v, want %q", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+const (
+	chatIdentity = "system:serviceaccount:staging:run-chat-agent"
+	chatAudience = "service-api-standard-run-chat"
+)
+
+func TestAdmission_TwoBindings(t *testing.T) {
+	chatToken := jwt(map[string]any{"aud": []string{chatAudience}, "sub": chatIdentity, "exp": now.Add(time.Hour).Unix()}, "chat")
+	// A token minted for the run chat agent's audience under the analysis agent's identity.
+	crossed := jwt(map[string]any{"aud": []string{chatAudience}, "sub": identity, "exp": now.Add(time.Hour).Unix()}, "worker")
+	run := map[string]string{"topicId": "topic-9", "runId": "run-9"}
+	cases := []struct {
+		name   string
+		rpc    string
+		path   map[string]string
+		token  string
+		status int
+		caller string
+	}{
+		{"success - the run chat agent lists a conversation on any topic's run", "ListRunChatMessages", run, chatToken, http.StatusOK, chatIdentity},
+		{"success - the run chat agent replies", "ReplyRunChatMessage", run, chatToken, http.StatusOK, chatIdentity},
+		{"success - the run chat agent reads the approved version", "GetApprovedRun", run, chatToken, http.StatusOK, chatIdentity},
+		{"success - the run chat agent reads the run", "GetRun", run, chatToken, http.StatusOK, chatIdentity},
+		{"success - the analysis agent still replies on its spec", "ReplyAnalysisChatMessage", spec("opened"), workerToken, http.StatusOK, identity},
+		{"error - the run chat agent saves the approved version", "UpdateApprovedRun", run, chatToken, http.StatusForbidden, ""},
+		{"error - the run chat agent writes a judgment", "CreateJudgment", run, chatToken, http.StatusForbidden, ""},
+		{"error - the run chat agent sends as a member", "SendRunChatMessage", run, chatToken, http.StatusForbidden, ""},
+		{"error - the run chat agent on an analysis route", "ReplyAnalysisChatMessage", spec("opened"), chatToken, http.StatusForbidden, ""},
+		{"error - the run chat agent posting an Analysis", "UpdateAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "of-opened"}, chatToken, http.StatusForbidden, ""},
+		{"error - the analysis agent on the run chat reply", "ReplyRunChatMessage", run, workerToken, http.StatusForbidden, ""},
+		{"error - the analysis agent on a run chat list", "ListRunChatMessages", run, workerToken, http.StatusForbidden, ""},
+		{"error - the analysis agent on the approved version", "GetApprovedRun", run, workerToken, http.StatusForbidden, ""},
+		{"error - one identity under the other's audience", "ReplyRunChatMessage", run, crossed, http.StatusUnauthorized, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			users := auth.NewMemorySessions()
+			rv := &reviewer{}
+			chat := RunChatBinding(chatIdentity, chatAudience, chatReviewer{})
+			a := &Admission{Bindings: []Binding{AnalysisBinding(identity, audience, rv, scope{}), chat}, Users: users, Now: func() time.Time { return now }}
+			var caller string
+			h := a.Middleware(tc.rpc)(auth.Middleware(Sessions{users})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				caller, _ = auth.CallerFrom(r.Context())
+			})))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			for k, v := range tc.path {
+				req.SetPathValue(k, v)
+			}
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status || caller != tc.caller {
+				t.Errorf("= %d %s as %q, want %d as %q", rec.Code, rec.Body, caller, tc.status, tc.caller)
+			}
+		})
+	}
+}
+
+// chatReviewer authenticates a token signed "chat" as the run chat agent.
+type chatReviewer struct{}
+
+func (chatReviewer) Review(_ context.Context, token string) (string, error) {
+	if strings.HasSuffix(token, ".chat") {
+		return chatIdentity, nil
+	}
+	return "", ErrRefused
+}
+
+func TestBinding_NilScopeReachesNothing(t *testing.T) {
+	users := auth.NewMemorySessions()
+	b := AnalysisBinding(identity, audience, &reviewer{}, nil)
+	a := &Admission{Bindings: []Binding{b}, Users: users, Now: func() time.Time { return now }}
+	h := a.Middleware("GetAnalysisSpec")(auth.Middleware(Sessions{users})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	for k, v := range spec("opened") {
+		req.SetPathValue(k, v)
+	}
+	req.Header.Set("Authorization", "Bearer "+workerToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("a binding with no scope = %d, want 403", rec.Code)
 	}
 }

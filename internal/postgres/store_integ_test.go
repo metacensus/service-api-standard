@@ -152,7 +152,25 @@ func TestProtocols_Conformance(t *testing.T) {
 
 func TestRuns_Conformance(t *testing.T) {
 	storetest.RunRuns(t, storetest.RunsHarness{
-		Open: func(t *testing.T) store.Runs { return postgres.NewRuns(pgtest.Shared(t)) },
+		Open:       func(t *testing.T) store.Runs { return postgres.NewRuns(pgtest.Shared(t)) },
+		Concurrent: true,
+	})
+}
+
+// runsAndChats is the store RunChatsHarness opens: the runs, and the
+// conversations beside them.
+type runsAndChats struct {
+	*postgres.Runs
+	*postgres.RunChats
+}
+
+func TestRunChats_Conformance(t *testing.T) {
+	storetest.RunRunChats(t, storetest.RunChatsHarness{
+		Open: func(t *testing.T) storetest.RunChatsStore {
+			pool := pgtest.Shared(t)
+			return runsAndChats{postgres.NewRuns(pool), postgres.NewRunChats(pool)}
+		},
+		Concurrent: true,
 	})
 }
 
