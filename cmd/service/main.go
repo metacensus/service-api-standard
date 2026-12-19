@@ -64,6 +64,10 @@ func run(logger *slog.Logger) int {
 		logger.Warn("EVERY_USER_MEMBER is on: every enrolled user is a member of every topic; staging only, never production",
 			slog.String("event", "every_user_member"))
 	}
+	if cfg.InstitutionKeyGenerated {
+		logger.Warn("INSTITUTION_KEY_FILE is unset: the institution key was made at start, so seals will not verify after a restart",
+			slog.String("event", "institution_key_generated"), slog.String("rp_id", cfg.InstitutionRPID))
+	}
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
 	if cfg.ReviewSeed != "" {
 		// The methodology loads before the service starts; the questions, once the seeded topic exists.
@@ -147,20 +151,22 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		// every replica spends the same challenges; from
 		// the clock and lifetime go/service is given, so the two cannot
 		// diverge.
-		Sessions:    postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
-		Challenges:  postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
-		Now:         now,
-		RefreshTTL:  refreshTTL,
-		Store:       postgres.New(pool, policy, storeOptions(cfg)...),
-		Unsigned:    postgres.NewUnsigned(pool),
-		Bytes:       postgres.NewBytes(pool),
-		Protocols:   postgres.NewProtocols(pool),
-		Reviews:     postgres.NewReviews(pool),
-		Runs:        postgres.NewRuns(pool),
-		Analyses:    postgres.NewAnalyses(pool),
-		DeviceLinks: postgres.NewDeviceLinks(pool, policy, postgres.DeviceLinksConfig{Now: now}),
-		Resolver:    service.Resolvers{provider, doiProvider},
-		Searcher:    provider,
+		Sessions:        postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
+		Challenges:      postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
+		Now:             now,
+		RefreshTTL:      refreshTTL,
+		Store:           postgres.New(pool, policy, storeOptions(cfg)...),
+		Unsigned:        postgres.NewUnsigned(pool),
+		Bytes:           postgres.NewBytes(pool),
+		Protocols:       postgres.NewProtocols(pool),
+		Reviews:         postgres.NewReviews(pool),
+		Runs:            postgres.NewRuns(pool),
+		Analyses:        postgres.NewAnalyses(pool),
+		DeviceLinks:     postgres.NewDeviceLinks(pool, policy, postgres.DeviceLinksConfig{Now: now}),
+		Resolver:        service.Resolvers{provider, doiProvider},
+		Searcher:        provider,
+		InstitutionKey:  cfg.InstitutionKey,
+		InstitutionRPID: cfg.InstitutionRPID,
 		RateLimits: service.RateLimits{
 			Disabled:         cfg.RateLimitDisabled,
 			TrustedProxyHops: cfg.TrustedProxyHops,

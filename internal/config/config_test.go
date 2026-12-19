@@ -1,8 +1,16 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -180,6 +188,11 @@ func TestLoad(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
+			// The key is made at random and the relying party is checked on its own.
+			if got.InstitutionKey == nil || !got.InstitutionKeyGenerated {
+				t.Errorf("InstitutionKey = %v, generated = %v, want a generated key", got.InstitutionKey, got.InstitutionKeyGenerated)
+			}
+			got.InstitutionKey, got.InstitutionKeyGenerated, got.InstitutionRPID = nil, false, ""
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("config = %+v, want %+v", got, tt.want)
 			}
@@ -197,5 +210,147 @@ func TestIsOrigin(t *testing.T) {
 		if got := isOrigin(s); got != want {
 			t.Errorf("isOrigin(%q) = %v, want %v", s, got, want)
 		}
+	}
+}
+
+// pemFile writes a PEM block of the given type to a new file and returns its path.
+func pemFile(t *testing.T, blockType string, der []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "key.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoad_InstitutionKey(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec1, err := x509.MarshalECPrivateKey(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongCurve, err := x509.MarshalPKCS8PrivateKey(p384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := pem.EncodeToMemory(&pem.Block{Type: "EC PARAMETERS", Bytes: []byte{0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07}})
+	withParams := filepath.Join(t.TempDir(), "params.pem")
+	if err := os.WriteFile(withParams, append(params, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1})...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onlyParams := filepath.Join(t.TempDir(), "only-params.pem")
+	if err := os.WriteFile(onlyParams, params, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	garbage := filepath.Join(t.TempDir(), "garbage.pem")
+	if err := os.WriteFile(garbage, []byte("not a pem"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		file      string
+		generated bool
+		wantKey   bool // the file's key is the loaded one
+		wantErr   string
+	}{
+		{name: "success - a PKCS#8 file", file: pemFile(t, "PRIVATE KEY", pkcs8), wantKey: true},
+		{name: "success - a SEC1 file", file: pemFile(t, "EC PRIVATE KEY", sec1), wantKey: true},
+		{name: "success - a SEC1 file after an EC PARAMETERS block, as openssl writes it", file: withParams, wantKey: true},
+		{name: "success - no file generates a key", generated: true},
+		{name: "error - a file that is no PEM", file: garbage, wantErr: "INSTITUTION_KEY_FILE: holds no PEM private key block"},
+		{name: "error - a file of only an EC PARAMETERS block", file: onlyParams, wantErr: "holds no PEM private key block"},
+		{name: "error - a missing file", file: filepath.Join(t.TempDir(), "absent.pem"), wantErr: "INSTITUTION_KEY_FILE: open"},
+		{name: "error - a PEM block of another type", file: pemFile(t, "PUBLIC KEY", pkcs8), wantErr: "neither PRIVATE KEY (PKCS#8) nor EC PRIVATE KEY (SEC1)"},
+		{name: "error - a PKCS#8 body under a SEC1 label", file: pemFile(t, "EC PRIVATE KEY", pkcs8), wantErr: "not a SEC1 key"},
+		{name: "error - a key on another curve", file: pemFile(t, "PRIVATE KEY", wrongCurve), wantErr: "want P-256"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(func(key string) string {
+				switch key {
+				case "INSTITUTION_KEY_FILE":
+					return tt.file
+				case "INSTITUTION_RP_ID":
+					return "api.example"
+				}
+				return valid[key]
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got.InstitutionKeyGenerated != tt.generated || got.InstitutionKey == nil || got.InstitutionKey.Curve != elliptic.P256() {
+				t.Errorf("generated = %v, key = %v, want generated %v and a P-256 key", got.InstitutionKeyGenerated, got.InstitutionKey, tt.generated)
+			}
+			if tt.wantKey && !got.InstitutionKey.Equal(p256) {
+				t.Error("the loaded key is not the file's")
+			}
+		})
+	}
+}
+
+func TestLoad_InstitutionRPID(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := pemFile(t, "PRIVATE KEY", der)
+
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    string
+		wantErr string
+	}{
+		{name: "success - a key made at start falls back", want: "localhost"},
+		{name: "success - a key made at start takes the explicit host", env: map[string]string{"INSTITUTION_RP_ID": " api.example "}, want: "api.example"},
+		{name: "success - a key file takes the explicit host", env: map[string]string{"INSTITUTION_KEY_FILE": file, "INSTITUTION_RP_ID": "api.example"}, want: "api.example"},
+		{name: "error - a host with a scheme", env: map[string]string{"INSTITUTION_RP_ID": "https://api.example"}, wantErr: "INSTITUTION_RP_ID must be a host"},
+		{name: "error - a host with a port", env: map[string]string{"INSTITUTION_RP_ID": "api.example:8443"}, wantErr: "INSTITUTION_RP_ID must be a host"},
+		{name: "error - a host with a path", env: map[string]string{"INSTITUTION_RP_ID": "api.example/v1"}, wantErr: "INSTITUTION_RP_ID must be a host"},
+		{name: "error - a key file with no host", env: map[string]string{"INSTITUTION_KEY_FILE": file}, wantErr: "INSTITUTION_RP_ID is required with INSTITUTION_KEY_FILE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(func(key string) string {
+				if v, ok := tt.env[key]; ok {
+					return v
+				}
+				return valid[key]
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.InstitutionRPID != tt.want {
+				t.Errorf("InstitutionRPID = %q, want %q", got.InstitutionRPID, tt.want)
+			}
+		})
 	}
 }

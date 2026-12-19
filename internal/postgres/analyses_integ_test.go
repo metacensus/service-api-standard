@@ -30,7 +30,7 @@ func TestAnalyses_ListRunningAnalyses(t *testing.T) {
 		if err := as.SetAnalysisConfirmation(ctx, &v1.AnalysisConfirmation{TopicId: topicID, AnalysisSpecId: specID, Revision: 1}); err != nil {
 			t.Fatal(err)
 		}
-		record := &v1.Analysis{Id: store.NewID(store.AnalysisID), Recorded: timestamppb.New(at), TopicId: topicID, AnalysisSpecId: specID,
+		record := &v1.Analysis{Id: store.NewID(store.AnalysisID), Recorded: timestamppb.New(at), Started: timestamppb.New(at), TopicId: topicID, AnalysisSpecId: specID,
 			SpecRevision: 1, Status: v1.Analysis_Running}
 		if err := as.CreateAnalysis(ctx, record, "runner"); err != nil {
 			t.Fatal(err)
@@ -45,6 +45,10 @@ func TestAnalyses_ListRunningAnalyses(t *testing.T) {
 	finished.Status = v1.Analysis_Failed
 	if err := as.UpdateAnalysis(ctx, "runner", finished); err != nil {
 		t.Fatal(err)
+	}
+	got, err := as.GetAnalysis(ctx, finished.GetTopicId(), finished.GetId())
+	if err != nil || !got.GetStarted().AsTime().Equal(cutoff.Add(-time.Hour)) {
+		t.Errorf("started %v, %v, want %v stored", got.GetStarted(), err, cutoff.Add(-time.Hour))
 	}
 	cases := []struct {
 		name    string

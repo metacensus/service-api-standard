@@ -3,8 +3,15 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,6 +21,9 @@ import (
 )
 
 const defaultPort = 3001
+
+// generatedRPID binds the seals of a key made at start when INSTITUTION_RP_ID is unset; they are throwaway.
+const generatedRPID = "localhost"
 
 type Config struct {
 	Port int
@@ -48,6 +58,15 @@ type Config struct {
 	TemporalAddress   string
 	TemporalNamespace string
 	StatsTaskQueue    string
+	// InstitutionKey is MetaCensus's P-256 signing key, which seals a finished
+	// run: read from the file INSTITUTION_KEY_FILE names, else made at load,
+	// when InstitutionKeyGenerated is set and seals do not outlive the process.
+	// A secret.
+	InstitutionKey          *ecdsa.PrivateKey
+	InstitutionKeyGenerated bool
+	// InstitutionRPID is the host of the first ALLOWED_ORIGINS entry, the
+	// relying party the service already knows; a seal's authenticator data binds it.
+	InstitutionRPID string
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -139,10 +158,35 @@ func Load(getenv func(string) string) (*Config, error) {
 		problems = append(problems, "TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all")
 	}
 
+	var key *ecdsa.PrivateKey
+	generated := false
+	rpID := strings.TrimSpace(getenv("INSTITUTION_RP_ID"))
+	if strings.ContainsAny(rpID, "/:") {
+		problems = append(problems, fmt.Sprintf("INSTITUTION_RP_ID must be a host, with no scheme, port or path (got %q)", rpID))
+		rpID = ""
+	}
+	if path := strings.TrimSpace(getenv("INSTITUTION_KEY_FILE")); path != "" {
+		k, err := readInstitutionKey(path)
+		if err != nil {
+			problems = append(problems, "INSTITUTION_KEY_FILE: "+err.Error())
+		}
+		key = k
+		if rpID == "" {
+			problems = append(problems, "INSTITUTION_RP_ID is required with INSTITUTION_KEY_FILE: the API's host, which each seal binds")
+		}
+	} else if k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+		problems = append(problems, "generating the institution key: "+err.Error())
+	} else {
+		key, generated = k, true
+		if rpID == "" {
+			rpID = generatedRPID
+		}
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
 }
 
 // serviceAccount is a Kubernetes service account's username: a namespace and
@@ -152,4 +196,45 @@ var serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-
 func isOrigin(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme+"://"+u.Host == s && u.Hostname() != ""
+}
+
+// readInstitutionKey reads a P-256 private key from a PEM file, PKCS#8 or SEC1,
+// after any EC PARAMETERS block.
+func readInstitutionKey(path string) (*ecdsa.PrivateKey, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // the operator names the key file
+	if err != nil {
+		return nil, err
+	}
+	// openssl ecparam -genkey writes an EC PARAMETERS block before the key.
+	var block *pem.Block
+	for rest := raw; ; {
+		if block, rest = pem.Decode(rest); block == nil {
+			return nil, errors.New("holds no PEM private key block")
+		}
+		if block.Type != "EC PARAMETERS" {
+			break
+		}
+	}
+	var key *ecdsa.PrivateKey
+	switch block.Type {
+	case "PRIVATE KEY":
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("not a PKCS#8 key: %w", err)
+		}
+		var ok bool
+		if key, ok = parsed.(*ecdsa.PrivateKey); !ok {
+			return nil, fmt.Errorf("holds a %T, not an ECDSA key", parsed)
+		}
+	case "EC PRIVATE KEY":
+		if key, err = x509.ParseECPrivateKey(block.Bytes); err != nil {
+			return nil, fmt.Errorf("not a SEC1 key: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("PEM block %q is neither PRIVATE KEY (PKCS#8) nor EC PRIVATE KEY (SEC1)", block.Type)
+	}
+	if key.Curve != elliptic.P256() {
+		return nil, fmt.Errorf("key is on curve %s, want P-256", key.Curve.Params().Name)
+	}
+	return key, nil
 }

@@ -99,7 +99,8 @@ func TestWorkers_Start(t *testing.T) {
 		wantErr  bool
 	}{
 		{"success - a Python analysis", v1.AnalysisSandbox_StatsPython, nil, "AnalyzeTopicPython", false},
-		{"error - an R analysis, which no workflow runs", v1.AnalysisSandbox_StatsR, nil, "", true},
+		{"success - an R analysis", v1.AnalysisSandbox_StatsR, nil, "AnalyzeTopicR", false},
+		{"error - no sandbox, which no workflow runs", v1.AnalysisSandbox_Unspecified, nil, "", true},
 		{"error - Temporal refuses", v1.AnalysisSandbox_StatsPython, errors.New("unavailable"), "AnalyzeTopicPython", true},
 	}
 	for _, tc := range cases {
