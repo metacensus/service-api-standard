@@ -180,7 +180,7 @@ func (r *Routes) start(ctx context.Context, record *v1.Analysis) error {
 const startTimeout = 5 * time.Second
 
 // unstarted is why an Analysis whose worker did not start failed.
-const unstarted = "the stats worker could not be started"
+const unstarted = "the analysis could not be started. Try running it again"
 
 // member is the caller, once the caller is a member of the topic, as
 // go/service checks it.

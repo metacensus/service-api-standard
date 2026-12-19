@@ -22,7 +22,7 @@ const reapPage = 100
 // describeTimeout bounds one ask after a workflow.
 const describeTimeout = 10 * time.Second
 
-const ended = "the stats worker ended without a result"
+const ended = "the analysis ended without a result, and the cause is unknown. It may not be the spec, so try running the analysis again"
 
 // RunningAnalyses is the store the reaper lists Analyses from and posts them
 // Failed to.
