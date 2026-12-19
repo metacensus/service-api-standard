@@ -55,6 +55,44 @@ func holds(p *v1.Publication, id *v1.Identifier) bool {
 	return slices.ContainsFunc(p.GetIdentifiers(), func(have *v1.Identifier) bool { return proto.Equal(have, id) })
 }
 
+// holdRun creates, as the member, a run of the topic whose schema version
+// "s001" has an entity "arm" with the fields outcome, exposure and comparator,
+// each drawing on the vocabulary "arm.value" that holds the entry "yes", and
+// returns it. A spec's selection names it through selection.
+func holdRun(t *testing.T, ts *httptest.Server, token, topicID string) *v1.Run {
+	t.Helper()
+	var run v1.Run
+	call(t, ts, "/topic/"+topicID+"/run", token, &v1.RunCreateRequest{
+		TopicId: topicID, Name: "synthetic-r1",
+		Engine: &v1.RunEngine{Name: "engine", Version: "abc123", SourceSha256: digest("a")},
+		Frames: []*v1.RunFrame{{Version: "s001", Sha256: digest("f"), Entities: []*v1.RunFrame_Entity{{
+			Name: "arm", Key: []string{"label"},
+			Fields: []*v1.RunFrame_Field{
+				{Name: "label", Type: "string"},
+				{Name: "outcome", Type: "string", Vocabulary: "arm.value"},
+				{Name: "exposure", Type: "string", Vocabulary: "arm.value"},
+				{Name: "comparator", Type: "string", Vocabulary: "arm.value"},
+			},
+		}}}},
+	}, http.StatusOK, &run)
+	call(t, ts, "/topic/"+topicID+"/run/"+url.PathEscape(run.GetId())+"/vocabulary", token, &v1.VocabularyCreateRequest{
+		TopicId: topicID, RunId: run.GetId(), Name: "arm.value", Version: "v001", Sha256: digest("7"),
+		Entries: []*v1.VocabularyEntry{{Id: "yes", Label: "Yes", Status: v1.VocabularyEntry_Active}},
+	}, http.StatusOK, &v1.Vocabulary{})
+	return &run
+}
+
+// selection is a selection over the run holdRun made, filtering each field on "yes".
+func selection(run *v1.Run) *v1.AnalysisSelection {
+	in := func(field string) *v1.AnalysisFilter {
+		return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
+	}
+	return &v1.AnalysisSelection{
+		RunId: run.GetId(), SchemaVersion: "s001",
+		Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
+	}
+}
+
 func TestServiceConfig(t *testing.T) {
 	var mu sync.Mutex
 	var ncbi []url.Values
@@ -235,13 +273,9 @@ func TestServiceConfig(t *testing.T) {
 		var held v1.TopicSigned
 		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
 		topicPath := "/topic/" + url.PathEscape(held.GetId())
-		in := func(field string) *v1.AnalysisFilter {
-			return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
-		}
+		run := holdRun(t, ts, token, held.GetId())
 		var created, got v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: &v1.AnalysisSelection{
-			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-		}, Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(created.GetId())
 		call(t, ts, specPath, token, nil, http.StatusOK, &got)
 		if !proto.Equal(&got, &created) {
@@ -260,19 +294,41 @@ func TestServiceConfig(t *testing.T) {
 		}, http.StatusServiceUnavailable, nil)
 	})
 
+	t.Run("error - an analysis spec naming a run the topic does not hold is refused", func(t *testing.T) {
+		interp, sig := me.Sign(topic)
+		var held v1.TopicSigned
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
+		sel := selection(holdRun(t, ts, token, held.GetId()))
+		sel.RunId = store.NewID(store.RunID)
+		body, err := contract.Marshal(&v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: sel})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPost, ts.URL+routes.Prefix+"/topic/"+url.PathEscape(held.GetId())+"/analysis-spec", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(got), "invalid_content") {
+			t.Errorf("status %d, body %s, want 422 invalid_content", resp.StatusCode, got)
+		}
+	})
+
 	t.Run("success - a member's message is stored and listed with no worker deployed", func(t *testing.T) {
 		interp, sig := me.Sign(topic)
 		var held v1.TopicSigned
 		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
 		topicPath := "/topic/" + url.PathEscape(held.GetId())
-		in := func(field string) *v1.AnalysisFilter {
-			return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
-		}
+		run := holdRun(t, ts, token, held.GetId())
 		spec := func(sandbox v1.AnalysisSandbox_Kind) string {
 			var created v1.AnalysisSpec
-			call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: sandbox, Selection: &v1.AnalysisSelection{
-				Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-			}}, http.StatusOK, &created)
+			call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: sandbox, Selection: selection(run)}, http.StatusOK, &created)
 			return created.GetId()
 		}
 		specID := spec(v1.AnalysisSandbox_StatsPython)
@@ -298,9 +354,7 @@ func TestServiceConfig(t *testing.T) {
 		call(t, ts, specPath+"/message", "", nil, http.StatusUnauthorized, nil)
 		call(t, ts, specPath+"/reply", token, &v1.AnalysisChatMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: "posing as the agent"}, http.StatusForbidden, nil)
 		call(t, ts, specPath+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: specID, Text: " "}, http.StatusBadRequest, nil)
-		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: specID, ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsR, Selection: &v1.AnalysisSelection{
-			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-		}}, http.StatusConflict, nil)
+		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: specID, ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsR, Selection: selection(run)}, http.StatusConflict, nil)
 
 		bare := spec(v1.AnalysisSandbox_Unspecified)
 		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(bare)+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: bare, Text: "hello"}, http.StatusConflict, nil)
@@ -395,13 +449,9 @@ func TestWorkerAdmission(t *testing.T) {
 	var held v1.TopicSigned
 	call(t, ts, "/topic", token, &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}, http.StatusOK, &held)
 	topicPath := "/topic/" + url.PathEscape(held.GetId())
-	in := func(field string) *v1.AnalysisFilter {
-		return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"yes"}}
-	}
+	run := holdRun(t, ts, token, held.GetId())
 	var spec v1.AnalysisSpec
-	call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
-		Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-	}}, http.StatusOK, &spec)
+	call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run)}, http.StatusOK, &spec)
 	specPath := topicPath + "/analysis-spec/" + url.PathEscape(spec.GetId())
 	call(t, ts, specPath+"/message", token, &v1.AnalysisChatMessageSendRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "why?"}, http.StatusOK, nil)
 
@@ -424,9 +474,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - the worker bound to an Analysis reads what it runs on, until it posts", func(t *testing.T) {
 		var bound v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
-			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-		}, Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
 		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), Revision: 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -450,9 +498,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("error - the worker outside its binding", func(t *testing.T) {
 		var closed v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: &v1.AnalysisSelection{
-			Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
-		}}, http.StatusOK, &closed)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run)}, http.StatusOK, &closed)
 		call(t, ts, topicPath+"/analysis-spec/"+url.PathEscape(closed.GetId())+"/message", workerToken, nil, http.StatusForbidden, nil)
 		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: closed.GetId(), Revision: 1}); err != nil {
 			t.Fatal(err)
