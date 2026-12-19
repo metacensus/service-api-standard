@@ -107,7 +107,7 @@ func TestReaper_reap(t *testing.T) {
 				t.Fatalf("asked %d, posted %d, want %d and %d", len(wf.asked), len(as.posts), tc.wantAsked, tc.wantPosted)
 			}
 			for i, p := range as.posts {
-				if p.GetId() != as.records[i].GetId() || p.GetStatus() != v1.Analysis_Failed || p.GetError() != ended ||
+				if p.GetId() != as.records[i].GetId() || p.GetStatus() != v1.Analysis_Failed || p.GetError() != "the analysis ended without a result, and the cause is unknown. It may not be the spec, so try running the analysis again" ||
 					!p.GetRecorded().AsTime().Equal(now) || p.GetAnalysisSpecId() != "analysisspec:1" || as.callers[i] != "runner of "+p.GetTopicId()+"/"+p.GetId() {
 					t.Errorf("post %d = %v by %s, want %s Failed now, by its runner", i, p, as.callers[i], as.records[i].GetId())
 				}

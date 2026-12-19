@@ -309,7 +309,7 @@ func TestCreateAnalysis(t *testing.T) {
 				return
 			}
 			if len(fa.updated) != 1 || fa.updater != worker || fa.updated[0].GetId() != record.GetId() ||
-				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the stats worker could not be started" ||
+				fa.updated[0].GetStatus() != v1.Analysis_Failed || fa.updated[0].GetError() != "the analysis could not be started. Try running it again" ||
 				fa.updated[0].GetRecorded().AsTime().Equal(record.GetRecorded().AsTime()) {
 				t.Errorf("updated %v as %q, want the analysis Failed, by %s", fa.updated, fa.updater, worker)
 			}
