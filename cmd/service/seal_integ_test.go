@@ -121,7 +121,7 @@ func TestRunSeal(t *testing.T) {
 		}}, http.StatusOK, &v1.ReviewSet{})
 		return &run
 	}
-	run := *openRun(ts, "seal-r1")
+	run := openRun(ts, "seal-r1")
 	var open v1.Run
 	call(t, ts, runPath(run.GetId(), ""), token, nil, http.StatusOK, &open)
 	if open.GetSeal() != nil {
