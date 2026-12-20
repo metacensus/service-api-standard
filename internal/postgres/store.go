@@ -307,74 +307,6 @@ func (s *Store) ListTopicVotes(ctx context.Context, topicID, userID string) ([]*
 		`SELECT record FROM votes WHERE topic_id = $1 AND ($2 = '' OR user_id = $2) ORDER BY prop_id, user_id`, topicID, userID)
 }
 
-func (s *Store) CreatePaper(ctx context.Context, callerID string, record *v1.PaperSigned) error {
-	return write(ctx, s, "CreatePaper", callerID, record, func(tx pgx.Tx, doc []byte) error {
-		if _, err := store.ParseID(store.PaperID, record.GetId()); err != nil {
-			return err
-		}
-		if err := validatePaper(record); err != nil {
-			return err
-		}
-		c := record.GetContent()
-		_, err := tx.Exec(ctx, `INSERT INTO papers (topic_id, id, publication_id, record) VALUES ($1, $2, $3, $4)`,
-			c.GetTopicId(), record.GetId(), c.GetPublicationId(), doc)
-		return err
-	})
-}
-
-func (s *Store) GetPaper(ctx context.Context, topicID, paperID string) (*v1.PaperSigned, error) {
-	return signedOne(ctx, s, "GetPaper", &v1.PaperSigned{}, `SELECT record FROM papers WHERE topic_id = $1 AND id = $2`, topicID, paperID)
-}
-
-func (s *Store) ListPapers(ctx context.Context, topicID string) ([]*v1.PaperSigned, error) {
-	return signedMany(ctx, s, "ListPapers", func() *v1.PaperSigned { return &v1.PaperSigned{} }, `SELECT record FROM papers WHERE topic_id = $1 ORDER BY id`, topicID)
-}
-
-func (s *Store) FindPaper(ctx context.Context, topicID, publicationID string) (*v1.PaperSigned, error) {
-	return signedOne(ctx, s, "FindPaper", &v1.PaperSigned{},
-		`SELECT record FROM papers WHERE topic_id = $1 AND publication_id = $2`, topicID, publicationID)
-}
-
-func (s *Store) CreatePublicationFile(ctx context.Context, callerID string, record *v1.PublicationFileSigned) error {
-	return write(ctx, s, "CreatePublicationFile", callerID, record, func(tx pgx.Tx, doc []byte) error {
-		if _, err := store.ParseID(store.PublicationFileID, record.GetId()); err != nil {
-			return err
-		}
-		if err := validateFile(record); err != nil {
-			return err
-		}
-		c := record.GetContent()
-		var publicationID string
-		if err := tx.QueryRow(ctx, `SELECT publication_id FROM publication_versions WHERE id = $1`, c.GetPublicationVersionId()).Scan(&publicationID); err != nil {
-			if kindOf(err) == store.NotFound {
-				return store.InvalidContent
-			}
-			return err
-		}
-		_, err := tx.Exec(ctx, `INSERT INTO publication_files (id, version_id, publication_id, sha256, record) VALUES ($1, $2, $3, $4, $5)`,
-			record.GetId(), c.GetPublicationVersionId(), publicationID, c.GetSha256(), doc)
-		return err
-	})
-}
-
-func (s *Store) GetPublicationFile(ctx context.Context, publicationID, fileID string) (*v1.PublicationFileSigned, error) {
-	return signedOne(ctx, s, "GetPublicationFile", &v1.PublicationFileSigned{},
-		`SELECT record FROM publication_files WHERE publication_id = $1 AND id = $2`, publicationID, fileID)
-}
-
-func (s *Store) ListPublicationFiles(ctx context.Context, publicationID string) ([]*v1.PublicationFileSigned, error) {
-	const op = "ListPublicationFiles"
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM publications WHERE id = $1)`, publicationID).Scan(&exists); err != nil {
-		return nil, fail(op, err)
-	}
-	if !exists {
-		return nil, store.NotFound
-	}
-	return signedMany(ctx, s, op, func() *v1.PublicationFileSigned { return &v1.PublicationFileSigned{} },
-		`SELECT record FROM publication_files WHERE publication_id = $1 ORDER BY id`, publicationID)
-}
-
 type signed[C proto.Message] interface {
 	proto.Message
 	GetContent() C
@@ -713,11 +645,6 @@ func held(record proto.Message) (table, where string, args []any, err error) {
 	case *v1.PropSigned:
 		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
 		return "props", where, args, nil
-	case *v1.PaperSigned:
-		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
-		return "papers", where, args, nil
-	case *v1.PublicationFileSigned:
-		return "publication_files", "id = $1", []any{r.GetId()}, nil
 	case *v1.VoteSigned:
 		if c := r.GetContent(); c != nil {
 			return "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}, nil

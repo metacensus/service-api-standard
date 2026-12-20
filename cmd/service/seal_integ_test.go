@@ -83,10 +83,8 @@ func TestRunSeal(t *testing.T) {
 	call(t, ts, "/topic", token, &v1.TopicCreateRequest{Content: topic, Interpretation: interp, UserSignature: sig}, http.StatusOK, &held)
 	var pub v1.Publication
 	call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
-	paper := &v1.Paper{TopicId: held.GetId(), PublicationId: pub.GetId()}
-	interp, sig = me.Sign(paper)
-	var heldPaper v1.PaperSigned
-	call(t, ts, "/topic/"+held.GetId()+"/paper", token, &v1.PaperCreateRequest{TopicId: held.GetId(), Content: paper, Interpretation: interp, UserSignature: sig}, http.StatusOK, &heldPaper)
+	var heldPaper v1.Paper
+	call(t, ts, "/topic/"+held.GetId()+"/paper", token, &v1.PaperCreateRequest{TopicId: held.GetId(), PublicationId: pub.GetId()}, http.StatusOK, &heldPaper)
 
 	topicID, paperID := held.GetId(), heldPaper.GetId()
 	runPath := func(runID, rest string) string { return "/topic/" + topicID + "/run/" + url.PathEscape(runID) + rest }

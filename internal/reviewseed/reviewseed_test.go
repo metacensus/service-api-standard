@@ -24,7 +24,7 @@ const author = "user-op"
 type fakeRecords struct {
 	topics []*v1.TopicSigned
 	props  []*v1.PropSigned
-	papers []*v1.PaperSigned
+	papers []*v1.Paper
 	users  map[string]*v1.UserSigned
 	keys   map[string][]*v1.KeySigned
 }
@@ -44,7 +44,7 @@ func (f fakeRecords) ListTopics(context.Context) ([]*v1.TopicSigned, error) { re
 func (f fakeRecords) ListProps(context.Context, string) ([]*v1.PropSigned, error) {
 	return f.props, nil
 }
-func (f fakeRecords) ListPapers(context.Context, string) ([]*v1.PaperSigned, error) {
+func (f fakeRecords) ListPapers(context.Context, string) ([]*v1.Paper, error) {
 	return f.papers, nil
 }
 
@@ -99,13 +99,19 @@ func records() fakeRecords {
 			{Id: "p3", AuthorId: author, Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
 			{Id: "p4", AuthorId: author, Content: &v1.Prop{Type: v1.Prop_Statement, Description: "Removed."}, Removal: &v1.Removal{}},
 		},
-		papers: []*v1.PaperSigned{{Id: "pa1"}, {Id: "pa2"}, {Id: "pa3", Removal: &v1.Removal{}}},
+		papers: []*v1.Paper{{Id: "pa1"}, {Id: "pa2"}},
 	}
 }
 
-func start(t *testing.T, rec Records, rv *fakeReviews) {
+// both is the records and the papers a seed reads, which one fake holds.
+type both interface {
+	Records
+	Papers
+}
+
+func start(t *testing.T, rec both, rv *fakeReviews) {
 	t.Helper()
-	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, time.Second)
+	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +137,7 @@ func TestStart_WritesMethodologyAndOneQuestionPerStatement(t *testing.T) {
 		t.Errorf("topic %q, category %q", q.GetTopicId(), q.GetCategory())
 	}
 	if got := q.GetPaperIds(); len(got) != 2 || got[0] != "pa1" {
-		t.Errorf("paper ids = %v, want the two live papers", got)
+		t.Errorf("paper ids = %v, want the two papers", got)
 	}
 	if !rv.methodologies[q.GetMethodologyId()] {
 		t.Errorf("question names %q, not the loaded methodology", q.GetMethodologyId())
@@ -164,7 +170,7 @@ func TestStart_WaitsForTheTopic(t *testing.T) {
 
 func TestStart_GivesUpWithoutTheTopic(t *testing.T) {
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, fakeRecords{}, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +184,7 @@ func TestStart_WaitsForPapers(t *testing.T) {
 	rec := records()
 	rec.papers = nil
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,17 +195,17 @@ func TestStart_WaitsForPapers(t *testing.T) {
 }
 
 func TestStart_RefusesUnknownName(t *testing.T) {
-	if _, err := Start(t.Context(), "nope", fakeRecords{}, &fakeReviews{}, author, slog.Default(), time.Millisecond, time.Millisecond); err == nil {
+	if _, err := Start(t.Context(), "nope", fakeRecords{}, fakeRecords{}, &fakeReviews{}, author, slog.Default(), time.Millisecond, time.Millisecond); err == nil {
 		t.Error("want an error for an unknown seed")
 	}
 }
 
 // startOnce runs Start over rec for author and window, and returns the questions it wrote, with what it logged.
-func startOnce(t *testing.T, rec Records, author string, window time.Duration) (*fakeReviews, string) {
+func startOnce(t *testing.T, rec both, author string, window time.Duration) (*fakeReviews, string) {
 	t.Helper()
 	rv := &fakeReviews{methodologies: map[string]bool{}}
 	var out bytes.Buffer
-	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(&out, nil)), time.Millisecond, window)
+	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.NewTextHandler(&out, nil)), time.Millisecond, window)
 	if err != nil {
 		t.Fatal(err)
 	}

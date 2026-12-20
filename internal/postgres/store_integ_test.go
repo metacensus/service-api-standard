@@ -132,9 +132,26 @@ func TestStore_ReadHoldingNeitherContentNorRemoval(t *testing.T) {
 	}
 }
 
+// topicsAndUnsigned is one backend for storetest.RunUnsigned, whose paper cases
+// put their topics in the store the papers are held in.
+type topicsAndUnsigned struct {
+	*postgres.Store
+	*postgres.Unsigned
+}
+
 func TestUnsigned_Conformance(t *testing.T) {
 	storetest.RunUnsigned(t, storetest.UnsignedHarness{
-		Open: func(t *testing.T) store.Unsigned { return postgres.NewUnsigned(pgtest.Shared(t)) },
+		Open: func(t *testing.T) store.Unsigned {
+			pool := pgtest.Shared(t)
+			return topicsAndUnsigned{postgres.New(pool, policy), postgres.NewUnsigned(pool)}
+		},
+	})
+}
+
+func TestFiles_Conformance(t *testing.T) {
+	storetest.RunFiles(t, storetest.FilesHarness{
+		Open:     func(t *testing.T) store.Files { return postgres.NewFiles(pgtest.Shared(t)) },
+		Unsigned: func(t *testing.T) store.Unsigned { return postgres.NewUnsigned(pgtest.Shared(t)) },
 	})
 }
 

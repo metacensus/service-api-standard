@@ -59,8 +59,8 @@ func validateVersion(v *v1.PublicationVersion) error {
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // validateFile refuses a file whose sha256 is not 64 lowercase hex characters.
-func validateFile(f *v1.PublicationFileSigned) error {
-	if !sha256Hex.MatchString(f.GetContent().GetSha256()) {
+func validateFile(f *v1.PublicationFile) error {
+	if !sha256Hex.MatchString(f.GetSha256()) {
 		return store.InvalidContent
 	}
 	return nil
@@ -68,9 +68,8 @@ func validateFile(f *v1.PublicationFileSigned) error {
 
 // validatePaper refuses a paper missing either id; one naming a missing
 // record is the foreign keys' to refuse.
-func validatePaper(p *v1.PaperSigned) error {
-	c := p.GetContent()
-	if c.GetTopicId() == "" || c.GetPublicationId() == "" {
+func validatePaper(p *v1.Paper) error {
+	if p.GetTopicId() == "" || p.GetPublicationId() == "" {
 		return store.InvalidContent
 	}
 	return nil

@@ -71,7 +71,7 @@ func run(logger *slog.Logger) int {
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
 	if cfg.ReviewSeed != "" {
 		// The methodology loads before the service starts; the questions, once the seeded topic exists.
-		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Reviews, cfg.ReviewSeedAuthor, logger, reviewseed.Interval, reviewseed.Window); err != nil {
+		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Unsigned, svc.Reviews, cfg.ReviewSeedAuthor, logger, reviewseed.Interval, reviewseed.Window); err != nil {
 			logger.Error("refusing to start", slog.String("error", err.Error()))
 			return 1
 		}
@@ -169,6 +169,7 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		RefreshTTL:      refreshTTL,
 		Store:           postgres.New(pool, policy, storeOptions(cfg)...),
 		Unsigned:        postgres.NewUnsigned(pool),
+		Files:           postgres.NewFiles(pool),
 		Bytes:           postgres.NewBytes(pool),
 		Protocols:       postgres.NewProtocols(pool),
 		Reviews:         postgres.NewReviews(pool),
