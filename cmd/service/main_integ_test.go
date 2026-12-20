@@ -5,6 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -116,7 +119,11 @@ func TestServiceConfig(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(doiFake.Close)
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key"}, fake.URL, doiFake.URL)
+	institution, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
 	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
@@ -189,23 +196,25 @@ func TestServiceConfig(t *testing.T) {
 
 		pdf := []byte("%PDF-1.7\n1 0 obj << >> endobj\n%%EOF\n")
 		sum := sha256.Sum256(pdf)
-		content := &v1.PublicationFile{PublicationVersionId: version.GetId(), Sha256: hex.EncodeToString(sum[:]), Name: wrapperspb.String("Smith 2021 accepted.pdf")}
-		var file v1.PublicationFileSigned
-		upload := func(who *signtest.Participant, tok string, c *v1.PublicationFile, out *v1.PublicationFileSigned) {
+		sha := hex.EncodeToString(sum[:])
+		var file v1.PublicationFile
+		upload := func(tok, name string, out *v1.PublicationFile) {
 			t.Helper()
-			interp, sig := who.Sign(c)
 			call(t, ts, "/publication-version/"+version.GetId()+"/file", tok, &v1.PublicationFileCreateRequest{
-				PublicationVersionId: version.GetId(), Content: c, Interpretation: interp, UserSignature: sig, Bytes: pdf,
+				PublicationVersionId: version.GetId(), Name: wrapperspb.String(name), Bytes: pdf,
 			}, http.StatusOK, out)
 		}
-		upload(me, token, content, &file)
+		upload(token, "Smith 2021 accepted.pdf", &file)
 		var self v1.UserSigned
 		call(t, ts, "/self", token, nil, http.StatusOK, &self)
 		if file.GetAuthorId() == "" || file.GetAuthorId() != self.GetId() {
 			t.Errorf("authorId = %q, want the caller %q", file.GetAuthorId(), self.GetId())
 		}
-		if file.GetContent().GetName().GetValue() != "Smith 2021 accepted.pdf" {
-			t.Errorf("content.name = %v, want the uploader's", file.GetContent().GetName())
+		if file.GetSha256() != sha || file.GetName().GetValue() != "Smith 2021 accepted.pdf" || file.GetSeal() == nil {
+			t.Errorf("file = %v, want the uploader's name and sha256 %s, sealed", &file, sha)
+		}
+		if err := store.CheckFileSeal(&file); err != nil {
+			t.Errorf("CheckFileSeal = %v, want the seal to commit to the file", err)
 		}
 
 		other := signtest.New(t, rpID, origin)
@@ -215,10 +224,8 @@ func TestServiceConfig(t *testing.T) {
 		call(t, ts, "/signup", "", &v1.SignUpRequest{
 			Content: bob, Password: "correct horse battery staple", Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
 		}, http.StatusOK, &bobSession)
-		var again v1.PublicationFileSigned
-		upload(other, bobSession.GetToken(), &v1.PublicationFile{
-			PublicationVersionId: version.GetId(), Sha256: content.GetSha256(), Name: wrapperspb.String("bobs copy.pdf"),
-		}, &again)
+		var again v1.PublicationFile
+		upload(bobSession.GetToken(), "bobs copy.pdf", &again)
 		if !proto.Equal(&again, &file) {
 			t.Errorf("a second user's repeat upload answered %v, want the first file %v: first name and uploader kept", &again, &file)
 		}

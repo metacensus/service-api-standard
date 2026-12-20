@@ -38,8 +38,8 @@ func (records) GetUser(context.Context, string) (*v1.UserSigned, error) {
 
 func (records) ListKeys(context.Context, string) ([]*v1.KeySigned, error) { return nil, nil }
 
-func (records) ListPapers(context.Context, string) ([]*v1.PaperSigned, error) {
-	return []*v1.PaperSigned{{Id: "pa1"}}, nil
+func (records) ListPapers(context.Context, string) ([]*v1.Paper, error) {
+	return []*v1.Paper{{Id: "pa1"}}, nil
 }
 
 // TestStart_PassesStoreRulesAndIsIdempotent loads each dataset into Postgres
@@ -50,7 +50,7 @@ func TestStart_PassesStoreRulesAndIsIdempotent(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, name := range reviewseed.Names {
 		for range 2 {
-			finished, err := reviewseed.Start(t.Context(), name, records{}, reviews, "user-1", log, time.Millisecond, 10*time.Second)
+			finished, err := reviewseed.Start(t.Context(), name, records{}, records{}, reviews, "user-1", log, time.Millisecond, 10*time.Second)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}

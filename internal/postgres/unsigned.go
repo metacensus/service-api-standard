@@ -11,8 +11,9 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// Unsigned is store.Unsigned over the tables of the records no member signs;
-// publications, which papers reference by foreign key, and their versions.
+// Unsigned is store.Unsigned over the tables of the records no member signs:
+// publications, their versions, and the papers that include a publication in
+// a topic.
 type Unsigned struct {
 	pool *pgxpool.Pool
 }
@@ -124,4 +125,34 @@ func (u *Unsigned) FindPublicationByIdentifiers(ctx context.Context, ids []*v1.I
 		JOIN publications p ON p.id = i.publication_id
 		WHERE q.scheme <> 'Unspecified' AND q.value <> ''
 		ORDER BY q.n LIMIT 1`, schemes, values)
+}
+
+func (u *Unsigned) CreatePaper(ctx context.Context, record *v1.Paper) error {
+	const op = "CreatePaper"
+	if _, err := store.ParseID(store.PaperID, record.GetId()); err != nil {
+		return err
+	}
+	if err := validatePaper(record); err != nil {
+		return err
+	}
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	_, err = u.pool.Exec(ctx, `INSERT INTO papers (topic_id, id, publication_id, record) VALUES ($1, $2, $3, $4)`,
+		record.GetTopicId(), record.GetId(), record.GetPublicationId(), doc)
+	return fail(op, err)
+}
+
+func (u *Unsigned) GetPaper(ctx context.Context, topicID, paperID string) (*v1.Paper, error) {
+	return one(ctx, u.pool, "GetPaper", &v1.Paper{}, `SELECT record FROM papers WHERE topic_id = $1 AND id = $2`, topicID, paperID)
+}
+
+func (u *Unsigned) ListPapers(ctx context.Context, topicID string) ([]*v1.Paper, error) {
+	return many(ctx, u.pool, "ListPapers", func() *v1.Paper { return &v1.Paper{} }, `SELECT record FROM papers WHERE topic_id = $1 ORDER BY id`, topicID)
+}
+
+func (u *Unsigned) FindPaper(ctx context.Context, topicID, publicationID string) (*v1.Paper, error) {
+	return one(ctx, u.pool, "FindPaper", &v1.Paper{},
+		`SELECT record FROM papers WHERE topic_id = $1 AND publication_id = $2`, topicID, publicationID)
 }

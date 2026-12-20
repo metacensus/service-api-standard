@@ -63,9 +63,13 @@ const category = "Statements"
 type Records interface {
 	ListTopics(ctx context.Context) ([]*v1.TopicSigned, error)
 	ListProps(ctx context.Context, topicID string) ([]*v1.PropSigned, error)
-	ListPapers(ctx context.Context, topicID string) ([]*v1.PaperSigned, error)
 	GetUser(ctx context.Context, id string) (*v1.UserSigned, error)
 	ListKeys(ctx context.Context, userID string) ([]*v1.KeySigned, error)
+}
+
+// Papers is what Load reads of the topic's papers, which are unsigned.
+type Papers interface {
+	ListPapers(ctx context.Context, topicID string) ([]*v1.Paper, error)
 }
 
 // LoadMethodology writes the named dataset's methodology. One already held is
@@ -112,7 +116,7 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 // must be the author's; an empty author seeds no questions and logs a warning;
 // an unknown one warns once and is retried. The returned channel closes when
 // that work ends.
-func Start(ctx context.Context, name string, records Records, reviews store.Reviews, author string, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
+func Start(ctx context.Context, name string, records Records, papers Papers, reviews store.Reviews, author string, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
 	m, err := LoadMethodology(ctx, name, reviews, log)
 	if err != nil {
 		return nil, err
@@ -129,7 +133,7 @@ func Start(ctx context.Context, name string, records Records, reviews store.Revi
 		defer cancel()
 		warned := false
 		for {
-			done, err := loadQuestions(ctx, datasets[name], m.GetId(), author, records, reviews, log)
+			done, err := loadQuestions(ctx, datasets[name], m.GetId(), author, records, papers, reviews, log)
 			if errors.Is(err, errUnknownAuthor) {
 				if !warned {
 					log.Warn("review seed: REVIEW_SEED_AUTHOR names no user yet; retrying", slog.String("event", "review_seed_author_unknown"), slog.String("author", author))
@@ -185,7 +189,7 @@ func authorKeyIDs(ctx context.Context, records Records, author string) (map[stri
 // Statement prop of the author's that the topic does not yet hold under this
 // methodology, matched by text, resting on all the topic's papers. It reports
 // done when the topic exists with papers and every statement has its question.
-func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string, records Records, reviews store.Reviews, log *slog.Logger) (bool, error) {
+func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string, records Records, source Papers, reviews store.Reviews, log *slog.Logger) (bool, error) {
 	keys, err := authorKeyIDs(ctx, records, author)
 	if err != nil {
 		return false, err
@@ -208,15 +212,13 @@ func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string
 	if err != nil {
 		return false, fmt.Errorf("props: %w", err)
 	}
-	papers, err := records.ListPapers(ctx, topicID)
+	papers, err := source.ListPapers(ctx, topicID)
 	if err != nil {
 		return false, fmt.Errorf("papers: %w", err)
 	}
 	var paperIDs []string
 	for _, p := range papers {
-		if p.GetRemoval() == nil {
-			paperIDs = append(paperIDs, p.GetId())
-		}
+		paperIDs = append(paperIDs, p.GetId())
 	}
 	var texts []string
 	for _, p := range props {
