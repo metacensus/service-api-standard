@@ -44,6 +44,8 @@ var datasets = map[string]dataset{
 	"dpyd": {file: "dpyd/methodology.json", topic: "DPYD genotype-guided 5-FU"},
 }
 
+var errUnknownAuthor = errors.New("author names no user")
+
 // Interval and Window are how often Run looks for the topic and how long it
 // keeps looking: a topic is seeded after the service boots.
 const (
@@ -56,8 +58,6 @@ const sourceSeparator = "\n\nSource:"
 
 // category groups the questions of a topic: each is one statement of it.
 const category = "Statements"
-
-var errUnknownAuthor = errors.New("author names no user")
 
 // Records is what Load reads of the topic's records.
 type Records interface {
@@ -108,9 +108,10 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 // Start loads the named dataset's methodology before it returns, an error
 // refusing the caller's start, then looks for its questions' topic in the
 // background every interval until they are all held or window passes: the
-// topic is seeded after the service boots. The topic and the Statement props must
-// be the author's; an empty author seeds no questions and logs a warning; an
-// unknown one warns once and is retried. The returned channel closes when that work ends.
+// topic is seeded after the service boots. The topic and the Statement props
+// must be the author's; an empty author seeds no questions and logs a warning;
+// an unknown one warns once and is retried. The returned channel closes when
+// that work ends.
 func Start(ctx context.Context, name string, records Records, reviews store.Reviews, author string, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
 	m, err := LoadMethodology(ctx, name, reviews, log)
 	if err != nil {
