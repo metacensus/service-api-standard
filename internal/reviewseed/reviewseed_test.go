@@ -267,7 +267,10 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 			if tt.edit != nil {
 				tt.edit(&rec)
 			}
-			rv, _ := startOnce(t, rec, tt.author)
+			rv, logged := startOnce(t, rec, tt.author)
+			if tt.author == "user-unknown" && (!strings.Contains(logged, "event=review_seed_author_unknown") || !strings.Contains(logged, "level=WARN") || strings.Contains(logged, "review_seed_retry")) {
+				t.Errorf("log = %q, want one unknown-author warning and no retry", logged)
+			}
 			var got []string
 			for _, q := range rv.questions {
 				got = append(got, q.GetText())
