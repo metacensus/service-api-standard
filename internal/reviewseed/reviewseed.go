@@ -15,6 +15,7 @@ import (
 
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/signing"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -33,6 +34,8 @@ type dataset struct {
 	// id is minted by whoever creates it and changes with every reload of the
 	// topic, so the topic is found by name; Run looks again every Interval
 	// until it exists with its papers and statements, or gives up after Window.
+	// Of the topics of that name signed by the author's keys, the first by id,
+	// the earliest, is the one.
 	topic string
 }
 
@@ -58,6 +61,8 @@ type Records interface {
 	ListTopics(ctx context.Context) ([]*v1.TopicSigned, error)
 	ListProps(ctx context.Context, topicID string) ([]*v1.PropSigned, error)
 	ListPapers(ctx context.Context, topicID string) ([]*v1.PaperSigned, error)
+	GetUser(ctx context.Context, id string) (*v1.UserSigned, error)
+	ListKeys(ctx context.Context, userID string) ([]*v1.KeySigned, error)
 }
 
 // LoadMethodology writes the named dataset's methodology. One already held is
@@ -100,20 +105,26 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 // Start loads the named dataset's methodology before it returns, an error
 // refusing the caller's start, then looks for its questions' topic in the
 // background every interval until they are all held or window passes: the
-// topic is seeded after the service boots. The returned channel closes when
-// that work ends.
-func Start(ctx context.Context, name string, records Records, reviews store.Reviews, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
+// topic is seeded after the service boots. The topic and the questions' Statement
+// props are the user author's alone; an empty author seeds no questions, and logs
+// a warning. The returned channel closes when that work ends.
+func Start(ctx context.Context, name string, records Records, reviews store.Reviews, author string, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
 	m, err := LoadMethodology(ctx, name, reviews, log)
 	if err != nil {
 		return nil, err
 	}
 	finished := make(chan struct{})
+	if author == "" {
+		log.Warn("review seed: REVIEW_SEED_AUTHOR is unset; seeding no questions", slog.String("event", "review_seed_no_author"))
+		close(finished)
+		return finished, nil
+	}
 	go func() {
 		defer close(finished)
 		ctx, cancel := context.WithTimeout(ctx, window)
 		defer cancel()
 		for {
-			done, err := loadQuestions(ctx, datasets[name], m.GetId(), records, reviews, log)
+			done, err := loadQuestions(ctx, datasets[name], m.GetId(), author, records, reviews, log)
 			if err != nil {
 				log.Warn("review seed: questions not loaded", slog.String("event", "review_seed_retry"), slog.String("error", err.Error()))
 			}
@@ -131,18 +142,48 @@ func Start(ctx context.Context, name string, records Records, reviews store.Revi
 	return finished, nil
 }
 
-// loadQuestions writes one question for each of the topic's Statement props
-// the topic does not yet hold under this methodology, matched by text, resting
+// authorKeyIDs is the ids of the user's keys: the one that signed the account
+// and each one enrolled since.
+func authorKeyIDs(ctx context.Context, records Records, author string) (map[string]bool, error) {
+	user, err := records.GetUser(ctx, author)
+	if err != nil {
+		return nil, fmt.Errorf("author: %w", err)
+	}
+	keys, err := records.ListKeys(ctx, author)
+	if err != nil {
+		return nil, fmt.Errorf("author keys: %w", err)
+	}
+	ids := map[string]bool{user.GetUserSignature().GetKeyId(): true}
+	for _, k := range keys {
+		pub, err := signing.DecodePublicKey(k.GetContent().GetPublicKey())
+		if err != nil {
+			return nil, fmt.Errorf("author key %s: %w", k.GetId(), err)
+		}
+		id, err := signing.KeyID(pub)
+		if err != nil {
+			return nil, fmt.Errorf("author key %s: %w", k.GetId(), err)
+		}
+		ids[id] = true
+	}
+	return ids, nil
+}
+
+// loadQuestions writes one question for each of the author's Statement props
+// of the author's topic the topic does not yet hold under this methodology, matched by text, resting
 // on all of the topic's papers. It reports done when the topic exists with
 // papers and every statement has its question.
-func loadQuestions(ctx context.Context, ds dataset, methodologyID string, records Records, reviews store.Reviews, log *slog.Logger) (bool, error) {
+func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string, records Records, reviews store.Reviews, log *slog.Logger) (bool, error) {
+	keys, err := authorKeyIDs(ctx, records, author)
+	if err != nil {
+		return false, err
+	}
 	topics, err := records.ListTopics(ctx)
 	if err != nil {
 		return false, fmt.Errorf("topics: %w", err)
 	}
 	var topicID string
 	for _, t := range topics {
-		if t.GetRemoval() == nil && t.GetContent().GetName() == ds.topic {
+		if t.GetRemoval() == nil && t.GetContent().GetName() == ds.topic && keys[t.GetUserSignature().GetKeyId()] {
 			topicID = t.GetId()
 			break
 		}
@@ -166,7 +207,7 @@ func loadQuestions(ctx context.Context, ds dataset, methodologyID string, record
 	}
 	var texts []string
 	for _, p := range props {
-		if p.GetRemoval() == nil && p.GetContent().GetType() == v1.Prop_Statement {
+		if p.GetRemoval() == nil && p.GetAuthorId() == author && p.GetContent().GetType() == v1.Prop_Statement {
 			text, _, _ := strings.Cut(p.GetContent().GetDescription(), sourceSeparator)
 			texts = append(texts, strings.TrimSpace(text))
 		}
