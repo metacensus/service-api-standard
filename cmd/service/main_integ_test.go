@@ -291,12 +291,13 @@ func TestServiceConfig(t *testing.T) {
 		}, http.StatusServiceUnavailable, nil)
 	})
 
-	t.Run("error - an analysis spec naming a run the topic does not hold is refused", func(t *testing.T) {
+	t.Run("error - an analysis spec naming a run of another topic is refused", func(t *testing.T) {
 		interp, sig := me.Sign(topic)
-		var held v1.TopicSigned
+		var held, other v1.TopicSigned
 		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &held)
-		sel := selection(holdRun(t, ts, token, held.GetId()))
-		sel.RunId = store.NewID(store.RunID)
+		interp, sig = me.Sign(topic)
+		call(t, ts, "/topic", token, create(interp, sig), http.StatusOK, &other)
+		sel := selection(holdRun(t, ts, token, other.GetId()))
 		body, err := contract.Marshal(&v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: sel})
 		if err != nil {
 			t.Fatal(err)
@@ -312,8 +313,8 @@ func TestServiceConfig(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		got, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(got), "invalid_content") {
-			t.Errorf("status %d, body %s, want 422 invalid_content", resp.StatusCode, got)
+		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(got), "invalid_content") || !strings.Contains(string(got), "run_id") {
+			t.Errorf("status %d, body %s, want 422 invalid_content naming run_id", resp.StatusCode, got)
 		}
 	})
 
@@ -491,6 +492,45 @@ func TestWorkerAdmission(t *testing.T) {
 		call(t, ts, analysisPath, workerToken, nil, http.StatusForbidden, nil)
 		call(t, ts, boundPath+"?revision=1", workerToken, nil, http.StatusForbidden, nil)
 		call(t, ts, analysisPath, workerToken, post, http.StatusConflict, nil)
+	})
+
+	t.Run("success - a fit is marked after a seen result only when its revision was recorded after one", func(t *testing.T) {
+		var versioned v1.AnalysisSpec
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &versioned)
+		specPath := topicPath + "/analysis-spec/" + url.PathEscape(versioned.GetId())
+		// start confirms revision rev and starts an Analysis of it as the member.
+		start := func(rev uint32) *v1.Analysis {
+			call(t, ts, specPath+"/confirmation", token, &v1.AnalysisConfirmationSetRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), Revision: rev}, http.StatusOK, nil)
+			var a v1.Analysis
+			call(t, ts, topicPath+"/analysis", token, &v1.AnalysisCreateRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), SpecRevision: rev}, http.StatusOK, &a)
+			return &a
+		}
+		// finish posts as the worker a Complete analysis whose fits are of revs, each posted as seen,
+		// and returns the fits' after_result_seen.
+		finish := func(a *v1.Analysis, revs ...uint32) []bool {
+			req := &v1.AnalysisUpdateRequest{
+				TopicId: held.GetId(), AnalysisId: a.GetId(), Status: v1.Analysis_Complete,
+				Receipt:  &v1.AnalysisReceipt{Manifest: "sha256:00", Library: "stats-0.1.0", Values: []*v1.AnalysisReceipt_Value{{Ref: "s1/estimate", Value: "3.2"}}},
+				Findings: []*v1.AnalysisFinding{{Kind: v1.AnalysisFinding_Narrative, Narrative: &v1.AnalysisNarrative{Text: "The estimate is {s1/estimate}."}}},
+			}
+			for _, rev := range revs {
+				req.Receipt.Fits = append(req.Receipt.Fits, &v1.AnalysisReceipt_Fit{SpecRevision: rev, AfterResultSeen: true})
+			}
+			var done v1.Analysis
+			call(t, ts, topicPath+"/analysis/"+url.PathEscape(a.GetId()), workerToken, req, http.StatusOK, &done)
+			var seen []bool
+			for _, f := range done.GetReceipt().GetFits() {
+				seen = append(seen, f.GetAfterResultSeen())
+			}
+			return seen
+		}
+		if got := finish(start(1), 1); !slices.Equal(got, []bool{false}) {
+			t.Errorf("first analysis after_result_seen = %v, want [false]", got)
+		}
+		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}, {Step: "s2", Call: "heterogeneity"}}}, http.StatusOK, nil)
+		if got := finish(start(2), 1, 2); !slices.Equal(got, []bool{false, true}) {
+			t.Errorf("second analysis after_result_seen = %v, want [false true]", got)
+		}
 	})
 
 	t.Run("error - the worker outside its binding", func(t *testing.T) {
