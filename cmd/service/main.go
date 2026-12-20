@@ -71,7 +71,7 @@ func run(logger *slog.Logger) int {
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
 	if cfg.ReviewSeed != "" {
 		// The methodology loads before the service starts; the questions, once the seeded topic exists.
-		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Reviews, logger, reviewseed.Interval, reviewseed.Window); err != nil {
+		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Reviews, cfg.ReviewSeedAuthor, logger, reviewseed.Interval, reviewseed.Window); err != nil {
 			logger.Error("refusing to start", slog.String("error", err.Error()))
 			return 1
 		}

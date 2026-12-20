@@ -1,21 +1,43 @@
 package reviewseed
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
+	"github.com/metacensus/library-api/go/signing"
 	"github.com/metacensus/library-api/go/store"
 )
+
+const author = "user-op"
 
 type fakeRecords struct {
 	topics []*v1.TopicSigned
 	props  []*v1.PropSigned
 	papers []*v1.PaperSigned
+	users  map[string]*v1.UserSigned
+	keys   map[string][]*v1.KeySigned
+}
+
+func (f fakeRecords) GetUser(_ context.Context, id string) (*v1.UserSigned, error) {
+	if u, ok := f.users[id]; ok {
+		return u, nil
+	}
+	return nil, store.Errf(store.NotFound, "GetUser", nil)
+}
+
+func (f fakeRecords) ListKeys(_ context.Context, userID string) ([]*v1.KeySigned, error) {
+	return f.keys[userID], nil
 }
 
 func (f fakeRecords) ListTopics(context.Context) ([]*v1.TopicSigned, error) { return f.topics, nil }
@@ -57,19 +79,25 @@ func (f *fakeReviews) CreateQuestion(_ context.Context, q *v1.Question) error {
 	return nil
 }
 
+// topic is a topic of the dataset's name signed with the key keyID.
+func topic(id, keyID string) *v1.TopicSigned {
+	return &v1.TopicSigned{Id: id, Content: &v1.Topic{Name: datasets["dpyd"].topic}, UserSignature: &v1.Signature{KeyId: keyID}}
+}
+
 func records() fakeRecords {
 	topicID := "topic-dpyd"
 	return fakeRecords{
+		users: map[string]*v1.UserSigned{author: {Id: author, UserSignature: &v1.Signature{KeyId: "kid-op"}}},
 		topics: []*v1.TopicSigned{
-			{Id: "topic-other", Content: &v1.Topic{Name: "Other"}},
-			{Id: "topic-removed", Content: &v1.Topic{Name: datasets["dpyd"].topic}, Removal: &v1.Removal{}},
-			{Id: topicID, Content: &v1.Topic{Name: datasets["dpyd"].topic}},
+			{Id: "topic-other", Content: &v1.Topic{Name: "Other"}, UserSignature: &v1.Signature{KeyId: "kid-op"}},
+			{Id: "topic-removed", Content: &v1.Topic{Name: datasets["dpyd"].topic}, Removal: &v1.Removal{}, UserSignature: &v1.Signature{KeyId: "kid-op"}},
+			topic(topicID, "kid-op"),
 		},
 		props: []*v1.PropSigned{
-			{Id: "p1", Content: &v1.Prop{Type: v1.Prop_TopicQuestion, Description: "Should it?"}},
-			{Id: "p2", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "A is 0.75.\n\nSource: Amstutz 2018."}},
-			{Id: "p3", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
-			{Id: "p4", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "Removed."}, Removal: &v1.Removal{}},
+			{Id: "p1", AuthorId: author, Content: &v1.Prop{Type: v1.Prop_TopicQuestion, Description: "Should it?"}},
+			{Id: "p2", AuthorId: author, Content: &v1.Prop{Type: v1.Prop_Statement, Description: "A is 0.75.\n\nSource: Amstutz 2018."}},
+			{Id: "p3", AuthorId: author, Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
+			{Id: "p4", AuthorId: author, Content: &v1.Prop{Type: v1.Prop_Statement, Description: "Removed."}, Removal: &v1.Removal{}},
 		},
 		papers: []*v1.PaperSigned{{Id: "pa1"}, {Id: "pa2"}, {Id: "pa3", Removal: &v1.Removal{}}},
 	}
@@ -77,7 +105,7 @@ func records() fakeRecords {
 
 func start(t *testing.T, rec Records, rv *fakeReviews) {
 	t.Helper()
-	finished, err := Start(t.Context(), "dpyd", rec, rv, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, time.Second)
+	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +164,7 @@ func TestStart_WaitsForTheTopic(t *testing.T) {
 
 func TestStart_GivesUpWithoutTheTopic(t *testing.T) {
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, rv, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +178,7 @@ func TestStart_WaitsForPapers(t *testing.T) {
 	rec := records()
 	rec.papers = nil
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	finished, err := Start(t.Context(), "dpyd", rec, rv, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +189,113 @@ func TestStart_WaitsForPapers(t *testing.T) {
 }
 
 func TestStart_RefusesUnknownName(t *testing.T) {
-	if _, err := Start(t.Context(), "nope", fakeRecords{}, &fakeReviews{}, slog.Default(), time.Millisecond, time.Millisecond); err == nil {
+	if _, err := Start(t.Context(), "nope", fakeRecords{}, &fakeReviews{}, author, slog.Default(), time.Millisecond, time.Millisecond); err == nil {
 		t.Error("want an error for an unknown seed")
+	}
+}
+
+// startOnce runs Start over rec for author and returns the questions it wrote,
+// with what it logged.
+func startOnce(t *testing.T, rec Records, author string) (*fakeReviews, string) {
+	t.Helper()
+	rv := &fakeReviews{methodologies: map[string]bool{}}
+	var out bytes.Buffer
+	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(&out, nil)), time.Millisecond, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-finished
+	return rv, out.String()
+}
+
+func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := signing.EncodePublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled, err := signing.KeyID(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt := func(id, by, text string) *v1.PropSigned {
+		return &v1.PropSigned{Id: id, AuthorId: by, Content: &v1.Prop{Type: v1.Prop_Statement, Description: text}}
+	}
+	tests := []struct {
+		name    string
+		edit    func(*fakeRecords)
+		author  string
+		want    []string
+		wantTop string
+	}{
+		{
+			name: "success - another author's statement makes no question",
+			edit: func(r *fakeRecords) { r.props = append(r.props, stmt("p5", "user-other", "C holds.")) },
+			want: []string{"A is 0.75.", "B holds."}, author: author, wantTop: "topic-dpyd",
+		},
+		{
+			name: "success - a same-named topic by another user is never picked, even listed first",
+			edit: func(r *fakeRecords) {
+				r.topics = append([]*v1.TopicSigned{topic("topic-aaa", "kid-other")}, r.topics...)
+			},
+			want: []string{"A is 0.75.", "B holds."}, author: author, wantTop: "topic-dpyd",
+		},
+		{
+			name: "success - of two topics by the author, the earlier is picked",
+			edit: func(r *fakeRecords) { r.topics = append([]*v1.TopicSigned{topic("topic-0001", "kid-op")}, r.topics...) },
+			want: []string{"A is 0.75.", "B holds."}, author: author, wantTop: "topic-0001",
+		},
+		{
+			name: "success - a topic signed with an enrolled key counts",
+			edit: func(r *fakeRecords) {
+				r.topics = []*v1.TopicSigned{topic("topic-enrolled", enrolled)}
+				r.keys = map[string][]*v1.KeySigned{author: {{Id: "key-1", Content: &v1.Key{PublicKey: enc}}}}
+			},
+			want: []string{"A is 0.75.", "B holds."}, author: author, wantTop: "topic-enrolled",
+		},
+		{
+			name: "success - an unknown author seeds nothing",
+			want: nil, author: "user-unknown",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := records()
+			if tt.edit != nil {
+				tt.edit(&rec)
+			}
+			rv, _ := startOnce(t, rec, tt.author)
+			var got []string
+			for _, q := range rv.questions {
+				got = append(got, q.GetText())
+				if q.GetTopicId() != tt.wantTop {
+					t.Errorf("topic = %q, want %q", q.GetTopicId(), tt.wantTop)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("questions = %q, want %q", got, tt.want)
+			}
+			if len(rv.methodologies) != 1 {
+				t.Errorf("methodologies = %d, want 1", len(rv.methodologies))
+			}
+		})
+	}
+}
+
+func TestStart_UnsetAuthorSeedsNothingAndWarns(t *testing.T) {
+	rec := &lateRecords{fakeRecords: records(), after: 1}
+	rv, logged := startOnce(t, rec, "")
+	if len(rv.methodologies) != 1 || len(rv.questions) != 0 {
+		t.Errorf("%d methodologies, %d questions; want 1 and 0", len(rv.methodologies), len(rv.questions))
+	}
+	if rec.calls != 0 {
+		t.Errorf("ListTopics called %d times, want none", rec.calls)
+	}
+	if !strings.Contains(logged, "event=review_seed_no_author") || !strings.Contains(logged, "level=WARN") {
+		t.Errorf("log = %q, want the no-author warning", logged)
 	}
 }
 

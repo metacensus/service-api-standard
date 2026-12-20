@@ -55,6 +55,11 @@ func TestLoad(t *testing.T) {
 			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeed: "dpyd"},
 		},
 		{
+			name:     "success - review seed author is trimmed",
+			override: map[string]string{"REVIEW_SEED_AUTHOR": " user:abc "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, ReviewSeedAuthor: "user:abc"},
+		},
+		{
 			name:     "success - the analysis worker and its audience",
 			override: map[string]string{"ANALYSIS_WORKER": " system:serviceaccount:staging:stats-agent ", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard"},
 			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, AnalysisWorker: "system:serviceaccount:staging:stats-agent", AnalysisWorkerAudience: "service-api-standard"},

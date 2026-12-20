@@ -40,6 +40,8 @@ type Config struct {
 	NCBIAPIKey string
 	// ReviewSeed names the review dataset loaded at boot, one of reviewseed.Names; empty loads none.
 	ReviewSeed string
+	// ReviewSeedAuthor is the id of the user whose topic and Statement props the seed uses; empty seeds no questions.
+	ReviewSeedAuthor string
 	// TrustedProxyHops is how many proxies in front append to X-Forwarded-For;
 	// Login and SignUp key their rate limits on the entry that many from the right.
 	// At least 1, and required: behind a proxy every caller would otherwise share its address.
@@ -205,7 +207,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed}, nil
+	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
 }
 
 // workerPair reads the service account name holds and the audience of its

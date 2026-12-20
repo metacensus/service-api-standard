@@ -22,15 +22,21 @@ type records struct{}
 const topicName = "DPYD genotype-guided 5-FU"
 
 func (records) ListTopics(context.Context) ([]*v1.TopicSigned, error) {
-	return []*v1.TopicSigned{{Id: "topic-1", Content: &v1.Topic{Name: topicName}}}, nil
+	return []*v1.TopicSigned{{Id: "topic-1", Content: &v1.Topic{Name: topicName}, UserSignature: &v1.Signature{KeyId: "kid-1"}}}, nil
 }
 
 func (records) ListProps(context.Context, string) ([]*v1.PropSigned, error) {
 	return []*v1.PropSigned{
-		{Id: "p1", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "A is 0.75.\n\nSource: x."}},
-		{Id: "p2", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
+		{Id: "p1", AuthorId: "user-1", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "A is 0.75.\n\nSource: x."}},
+		{Id: "p2", AuthorId: "user-1", Content: &v1.Prop{Type: v1.Prop_Statement, Description: "B holds."}},
 	}, nil
 }
+
+func (records) GetUser(context.Context, string) (*v1.UserSigned, error) {
+	return &v1.UserSigned{Id: "user-1", UserSignature: &v1.Signature{KeyId: "kid-1"}}, nil
+}
+
+func (records) ListKeys(context.Context, string) ([]*v1.KeySigned, error) { return nil, nil }
 
 func (records) ListPapers(context.Context, string) ([]*v1.PaperSigned, error) {
 	return []*v1.PaperSigned{{Id: "pa1"}}, nil
@@ -44,7 +50,7 @@ func TestStart_PassesStoreRulesAndIsIdempotent(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, name := range reviewseed.Names {
 		for range 2 {
-			finished, err := reviewseed.Start(t.Context(), name, records{}, reviews, log, time.Millisecond, 10*time.Second)
+			finished, err := reviewseed.Start(t.Context(), name, records{}, reviews, "user-1", log, time.Millisecond, 10*time.Second)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
