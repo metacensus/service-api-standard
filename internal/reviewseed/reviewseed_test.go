@@ -225,11 +225,12 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 		return &v1.PropSigned{Id: id, AuthorId: by, Content: &v1.Prop{Type: v1.Prop_Statement, Description: text}}
 	}
 	tests := []struct {
-		name    string
-		edit    func(*fakeRecords)
-		author  string
-		want    []string
-		wantTop string
+		name     string
+		edit     func(*fakeRecords)
+		author   string
+		want     []string
+		wantTop  string
+		wantWarn bool
 	}{
 		{
 			name: "success - another author's statement makes no question",
@@ -258,7 +259,7 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 		},
 		{
 			name: "success - an unknown author seeds nothing",
-			want: nil, author: "user-unknown",
+			want: nil, author: "user-unknown", wantWarn: true,
 		},
 	}
 	for _, tt := range tests {
@@ -268,8 +269,8 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 				tt.edit(&rec)
 			}
 			rv, logged := startOnce(t, rec, tt.author)
-			if tt.author == "user-unknown" && (!strings.Contains(logged, "event=review_seed_author_unknown") || !strings.Contains(logged, "level=WARN") || strings.Contains(logged, "review_seed_retry")) {
-				t.Errorf("log = %q, want one unknown-author warning and no retry", logged)
+			if n := strings.Count(logged, "event=review_seed_author_unknown"); (n == 1) != tt.wantWarn || n > 1 || strings.Contains(logged, "review_seed_retry") {
+				t.Errorf("log = %q, want wantWarn=%v: one unknown-author warning at most and no retry", logged, tt.wantWarn)
 			}
 			var got []string
 			for _, q := range rv.questions {
@@ -314,4 +315,29 @@ func (l *lateRecords) ListTopics(ctx context.Context) ([]*v1.TopicSigned, error)
 		return nil, nil
 	}
 	return l.fakeRecords.ListTopics(ctx)
+}
+
+// lateUser knows the author only from its after-th GetUser call.
+type lateUser struct {
+	fakeRecords
+	after, calls int
+}
+
+func (l *lateUser) GetUser(ctx context.Context, id string) (*v1.UserSigned, error) {
+	l.calls++
+	if l.calls < l.after {
+		return nil, store.Errf(store.NotFound, "GetUser", nil)
+	}
+	return l.fakeRecords.GetUser(ctx, id)
+}
+
+func TestStart_AuthorSigningUpLaterIsSeededAfterOneWarning(t *testing.T) {
+	rec := &lateUser{fakeRecords: records(), after: 3}
+	rv, logged := startOnce(t, rec, author)
+	if n := strings.Count(logged, "event=review_seed_author_unknown"); n != 1 {
+		t.Errorf("unknown-author warnings = %d, want 1; log = %q", n, logged)
+	}
+	if len(rv.questions) != 2 {
+		t.Errorf("questions = %d, want 2", len(rv.questions))
+	}
 }
