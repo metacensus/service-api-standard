@@ -194,8 +194,7 @@ func TestStart_RefusesUnknownName(t *testing.T) {
 	}
 }
 
-// startOnce runs Start over rec for author, looking until window passes or the
-// questions are held, and returns the questions it wrote, with what it logged.
+// startOnce runs Start over rec for author and window, and returns the questions it wrote, with what it logged.
 func startOnce(t *testing.T, rec Records, author string, window time.Duration) (*fakeReviews, string) {
 	t.Helper()
 	rv := &fakeReviews{methodologies: map[string]bool{}}
@@ -272,8 +271,10 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 			if n := strings.Count(logged, "event=review_seed_author_unknown"); n != tt.wantWarn || strings.Contains(logged, "review_seed_retry") {
 				t.Errorf("unknown-author warnings = %d, want %d and no retry; log = %q", n, tt.wantWarn, logged)
 			}
-			if tt.wantWarn > 0 && !strings.Contains(logged, "level=WARN") {
-				t.Errorf("log = %q, want the warning at level WARN", logged)
+			if tt.wantWarn > 0 && !slices.ContainsFunc(strings.Split(logged, "\n"), func(l string) bool {
+				return strings.Contains(l, "level=WARN") && strings.Contains(l, "event=review_seed_author_unknown")
+			}) {
+				t.Errorf("log = %q, want one line at level WARN for the unknown author", logged)
 			}
 			var got []string
 			for _, q := range rv.questions {
