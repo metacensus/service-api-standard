@@ -8,6 +8,7 @@ package reviewseed
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -55,6 +56,8 @@ const sourceSeparator = "\n\nSource:"
 
 // category groups the questions of a topic: each is one statement of it.
 const category = "Statements"
+
+var errUnknownAuthor = errors.New("author names no user")
 
 // Records is what Load reads of the topic's records.
 type Records interface {
@@ -105,9 +108,9 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 // Start loads the named dataset's methodology before it returns, an error
 // refusing the caller's start, then looks for its questions' topic in the
 // background every interval until they are all held or window passes: the
-// topic is seeded after the service boots. The topic and the questions' Statement
-// props are the user author's alone; an empty author seeds no questions, and logs
-// a warning. The returned channel closes when that work ends.
+// topic is seeded after the service boots. The topic and the Statement props must
+// be the author's; an empty author seeds no questions and logs a warning; an
+// unknown one warns once and is retried. The returned channel closes when that work ends.
 func Start(ctx context.Context, name string, records Records, reviews store.Reviews, author string, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
 	m, err := LoadMethodology(ctx, name, reviews, log)
 	if err != nil {
@@ -123,9 +126,15 @@ func Start(ctx context.Context, name string, records Records, reviews store.Revi
 		defer close(finished)
 		ctx, cancel := context.WithTimeout(ctx, window)
 		defer cancel()
+		warned := false
 		for {
 			done, err := loadQuestions(ctx, datasets[name], m.GetId(), author, records, reviews, log)
-			if err != nil {
+			if errors.Is(err, errUnknownAuthor) {
+				if !warned {
+					log.Warn("review seed: REVIEW_SEED_AUTHOR names no user yet; retrying", slog.String("event", "review_seed_author_unknown"), slog.String("author", author))
+					warned = true
+				}
+			} else if err != nil {
 				log.Warn("review seed: questions not loaded", slog.String("event", "review_seed_retry"), slog.String("error", err.Error()))
 			}
 			if done {
@@ -146,6 +155,9 @@ func Start(ctx context.Context, name string, records Records, reviews store.Revi
 // and each one enrolled since.
 func authorKeyIDs(ctx context.Context, records Records, author string) (map[string]bool, error) {
 	user, err := records.GetUser(ctx, author)
+	if store.KindOf(err) == store.NotFound {
+		return nil, errUnknownAuthor
+	}
 	if err != nil {
 		return nil, fmt.Errorf("author: %w", err)
 	}
@@ -168,10 +180,10 @@ func authorKeyIDs(ctx context.Context, records Records, author string) (map[stri
 	return ids, nil
 }
 
-// loadQuestions writes one question for each of the author's Statement props
-// of the author's topic the topic does not yet hold under this methodology, matched by text, resting
-// on all of the topic's papers. It reports done when the topic exists with
-// papers and every statement has its question.
+// loadQuestions finds the author's topic and writes one question for each
+// Statement prop of the author's that the topic does not yet hold under this
+// methodology, matched by text, resting on all the topic's papers. It reports
+// done when the topic exists with papers and every statement has its question.
 func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string, records Records, reviews store.Reviews, log *slog.Logger) (bool, error) {
 	keys, err := authorKeyIDs(ctx, records, author)
 	if err != nil {
