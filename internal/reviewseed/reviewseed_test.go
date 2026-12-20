@@ -194,13 +194,12 @@ func TestStart_RefusesUnknownName(t *testing.T) {
 	}
 }
 
-// startOnce runs Start over rec for author and returns the questions it wrote,
-// with what it logged.
-func startOnce(t *testing.T, rec Records, author string) (*fakeReviews, string) {
+// startOnce runs Start over rec for author and window, and returns the questions it wrote, with what it logged.
+func startOnce(t *testing.T, rec Records, author string, window time.Duration) (*fakeReviews, string) {
 	t.Helper()
 	rv := &fakeReviews{methodologies: map[string]bool{}}
 	var out bytes.Buffer
-	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(&out, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", rec, rv, author, slog.New(slog.NewTextHandler(&out, nil)), time.Millisecond, window)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +229,7 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 		author   string
 		want     []string
 		wantTop  string
-		wantWarn bool
+		wantWarn int
 	}{
 		{
 			name: "success - another author's statement makes no question",
@@ -259,7 +258,7 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 		},
 		{
 			name: "success - an unknown author seeds nothing",
-			want: nil, author: "user-unknown", wantWarn: true,
+			want: nil, author: "user-unknown", wantWarn: 1,
 		},
 	}
 	for _, tt := range tests {
@@ -268,9 +267,14 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 			if tt.edit != nil {
 				tt.edit(&rec)
 			}
-			rv, logged := startOnce(t, rec, tt.author)
-			if n := strings.Count(logged, "event=review_seed_author_unknown"); (n == 1) != tt.wantWarn || n > 1 || strings.Contains(logged, "review_seed_retry") {
-				t.Errorf("log = %q, want wantWarn=%v: one unknown-author warning at most and no retry", logged, tt.wantWarn)
+			rv, logged := startOnce(t, rec, tt.author, 20*time.Millisecond)
+			if n := strings.Count(logged, "event=review_seed_author_unknown"); n != tt.wantWarn || strings.Contains(logged, "review_seed_retry") {
+				t.Errorf("unknown-author warnings = %d, want %d and no retry; log = %q", n, tt.wantWarn, logged)
+			}
+			if tt.wantWarn > 0 && !slices.ContainsFunc(strings.Split(logged, "\n"), func(l string) bool {
+				return strings.Contains(l, "level=WARN") && strings.Contains(l, "event=review_seed_author_unknown")
+			}) {
+				t.Errorf("log = %q, want one line at level WARN for the unknown author", logged)
 			}
 			var got []string
 			for _, q := range rv.questions {
@@ -291,7 +295,7 @@ func TestStart_TrustsOnlyTheAuthor(t *testing.T) {
 
 func TestStart_UnsetAuthorSeedsNothingAndWarns(t *testing.T) {
 	rec := &lateRecords{fakeRecords: records(), after: 1}
-	rv, logged := startOnce(t, rec, "")
+	rv, logged := startOnce(t, rec, "", 20*time.Millisecond)
 	if len(rv.methodologies) != 1 || len(rv.questions) != 0 {
 		t.Errorf("%d methodologies, %d questions; want 1 and 0", len(rv.methodologies), len(rv.questions))
 	}
@@ -333,7 +337,7 @@ func (l *lateUser) GetUser(ctx context.Context, id string) (*v1.UserSigned, erro
 
 func TestStart_AuthorSigningUpLaterIsSeededAfterOneWarning(t *testing.T) {
 	rec := &lateUser{fakeRecords: records(), after: 3}
-	rv, logged := startOnce(t, rec, author)
+	rv, logged := startOnce(t, rec, author, 10*time.Second)
 	if n := strings.Count(logged, "event=review_seed_author_unknown"); n != 1 {
 		t.Errorf("unknown-author warnings = %d, want 1; log = %q", n, logged)
 	}
