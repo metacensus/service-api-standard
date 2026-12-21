@@ -177,3 +177,67 @@ func TestMigrate_StripsPublicationDoiAndPmid(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrate_PublicationDateParts(t *testing.T) {
+	pool := pgtest.Fresh(t)
+	ctx := context.Background()
+	const topicID = "topic:dates"
+	if _, err := pool.Exec(ctx, `INSERT INTO topics (id, record) VALUES ($1, $2)`, topicID, `{"id": "topic:dates"}`); err != nil {
+		t.Fatal(err)
+	}
+	records := map[string]string{
+		"pub:full":    `{"id": "pub:full", "published": "2021 Mar 4"}`,
+		"pub:year":    `{"id": "pub:year", "published": "2019"}`,
+		"pub:number":  `{"id": "pub:number", "published": "2020 11 30"}`,
+		"pub:range":   `{"id": "pub:range", "published": "2021 Mar-Apr"}`,
+		"pub:empty":   `{"id": "pub:empty", "published": ""}`,
+		"pub:current": `{"id": "pub:current", "published": {"year": "2022", "season": "Spring"}}`,
+	}
+	for id, doc := range records {
+		if _, err := pool.Exec(ctx, `INSERT INTO publications (id, record) VALUES ($1, $2)`, id, doc); err != nil {
+			t.Fatal(err)
+		}
+		paper := `{"id": "paper:` + id + `", "topicId": "` + topicID + `", "publicationId": "` + id + `", "publication": ` + doc + `}`
+		if _, err := pool.Exec(ctx, `INSERT INTO papers (topic_id, id, publication_id, record) VALUES ($1, $2, $3, $4)`, topicID, "paper:"+id, id, paper); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := postgres.NewUnsigned(pool)
+	if _, err := store.ListPapers(ctx, topicID); err == nil {
+		t.Errorf("ListPapers before the migration succeeded, want the strict decode to refuse an old published")
+	}
+	if _, err := store.GetPublication(ctx, "pub:full"); err == nil {
+		t.Errorf("GetPublication before the migration succeeded, want the strict decode to refuse an old published")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = 18`); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	want := map[string]string{
+		"pub:full":    `{"id": "pub:full", "published": {"year": "2021", "month": "Mar", "day": "4"}}`,
+		"pub:year":    `{"id": "pub:year", "published": {"year": "2019"}}`,
+		"pub:number":  `{"id": "pub:number", "published": {"year": "2020", "month": "11", "day": "30"}}`,
+		"pub:range":   `{"id": "pub:range", "published": {"medlineDate": "2021 Mar-Apr"}}`,
+		"pub:empty":   `{"id": "pub:empty"}`,
+		"pub:current": records["pub:current"],
+	}
+	for id, w := range want {
+		var ok bool
+		if err := pool.QueryRow(ctx, `SELECT record = $2::jsonb FROM publications WHERE id = $1`, id, w).Scan(&ok); err != nil || !ok {
+			t.Errorf("record %s after Migrate does not equal %s (err %v)", id, w, err)
+		}
+		if _, err := store.GetPublication(ctx, id); err != nil {
+			t.Errorf("GetPublication(%s) after Migrate: %v", id, err)
+		}
+		var paperOK bool
+		wantPaper := `{"id": "paper:` + id + `", "topicId": "` + topicID + `", "publicationId": "` + id + `"}`
+		if err := pool.QueryRow(ctx, `SELECT record = $2::jsonb FROM papers WHERE id = $1`, "paper:"+id, wantPaper).Scan(&paperOK); err != nil || !paperOK {
+			t.Errorf("paper of %s after Migrate does not equal %s (err %v)", id, wantPaper, err)
+		}
+	}
+	if papers, err := store.ListPapers(ctx, topicID); err != nil || len(papers) != len(records) {
+		t.Errorf("ListPapers after Migrate = %d papers, %v; want %d, nil", len(papers), err, len(records))
+	}
+}
