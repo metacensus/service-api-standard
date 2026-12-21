@@ -148,8 +148,18 @@ func (u *Unsigned) GetPaper(ctx context.Context, topicID, paperID string) (*v1.P
 	return one(ctx, u.pool, "GetPaper", &v1.Paper{}, `SELECT record FROM papers WHERE topic_id = $1 AND id = $2`, topicID, paperID)
 }
 
+// ListPapers answers NotFound for a topic that does not exist, and an empty
+// list for one that holds no paper.
 func (u *Unsigned) ListPapers(ctx context.Context, topicID string) ([]*v1.Paper, error) {
-	return many(ctx, u.pool, "ListPapers", func() *v1.Paper { return &v1.Paper{} }, `SELECT record FROM papers WHERE topic_id = $1 ORDER BY id`, topicID)
+	const op = "ListPapers"
+	var exists bool
+	if err := u.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM topics WHERE id = $1)`, topicID).Scan(&exists); err != nil {
+		return nil, fail(op, err)
+	}
+	if !exists {
+		return nil, store.NotFound
+	}
+	return many(ctx, u.pool, op, func() *v1.Paper { return &v1.Paper{} }, `SELECT record FROM papers WHERE topic_id = $1 ORDER BY id`, topicID)
 }
 
 func (u *Unsigned) FindPaper(ctx context.Context, topicID, publicationID string) (*v1.Paper, error) {
