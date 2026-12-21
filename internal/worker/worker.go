@@ -24,6 +24,7 @@ import (
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server"
+	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/store"
 )
 
@@ -127,6 +128,10 @@ type Admission struct {
 	Users auth.Sessions
 	// Now reads the clock a token's exp is held to; defaults to time.Now.
 	Now func() time.Time
+	// OnError, when set, hears the error behind each 5xx the middleware
+	// answers, as a generated route's runtime would, named by the route's
+	// "Service.Method": server.LogFault.
+	OnError func(route string, err error)
 }
 
 type ctxKey struct{}
@@ -160,13 +165,13 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r) // the session middleware answers 401
 				return
 			case err != nil:
-				server.WriteError(w, unavailable(err))
+				a.fail(w, rpc, unavailable(err))
 				return
 			}
 			reaches, err := b.reaches(r, rpc)
 			switch {
 			case err != nil:
-				server.WriteError(w, unavailable(err))
+				a.fail(w, rpc, unavailable(err))
 			case !reaches:
 				server.WriteError(w, &server.Error{Status: http.StatusForbidden, Code: "not_member", Message: "a worker's binding does not reach this"})
 			default:
@@ -175,6 +180,22 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 			}
 		})
 	}
+}
+
+// fail answers e, a 5xx, after handing it to OnError once, as a generated
+// route does.
+func (a *Admission) fail(w http.ResponseWriter, rpc string, e *server.Error) {
+	if a.OnError != nil {
+		route := rpc
+		for _, r := range routes.Routes {
+			if r.RPC == rpc {
+				route = r.Service + "." + r.RPC
+				break
+			}
+		}
+		a.OnError(route, e)
+	}
+	server.WriteError(w, e)
 }
 
 // bindingOf reads token's claims unverified and returns the Binding whose
