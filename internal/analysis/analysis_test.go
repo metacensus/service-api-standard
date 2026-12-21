@@ -52,6 +52,8 @@ type fakeAnalyses struct {
 	session v1.AnalysisSandbox_Kind
 	// sessionErr fails AnalysisSessionSandbox.
 	sessionErr error
+	// sendErr fails SendAnalysisChatMessage, after the message is read.
+	sendErr error
 }
 
 func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ uint32) (*v1.AnalysisSpec, error) {
@@ -62,6 +64,9 @@ func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ ui
 }
 
 func (f *fakeAnalyses) SendAnalysisChatMessage(_ context.Context, m *v1.AnalysisChatMessage) error {
+	if f.sendErr != nil {
+		return f.sendErr
+	}
 	f.sent = append(f.sent, m)
 	m.Seq = uint32(len(f.sent))
 	return nil
@@ -193,6 +198,8 @@ type analyses struct {
 	created, updated []*v1.Analysis
 	runner, updater  string
 	postErr          error
+	// createErr fails CreateAnalysis, after the request is read and checked.
+	createErr error
 }
 
 func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision uint32) (*v1.AnalysisSpec, error) {
@@ -213,6 +220,9 @@ func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision
 }
 
 func (a *analyses) CreateAnalysis(_ context.Context, record *v1.Analysis, runner string) error {
+	if a.createErr != nil {
+		return a.createErr
+	}
 	a.created, a.runner = append(a.created, record), runner
 	return nil
 }
@@ -324,52 +334,101 @@ func TestCreateAnalysis(t *testing.T) {
 	}
 }
 
-// failingStore fails every membership read with err.
-type failingStore struct {
-	fakeStore
-	err error
-}
-
-func (f failingStore) GetMember(context.Context, string, string) (*v1.Member, error) {
-	return nil, f.err
-}
-
-func TestCreateAnalysis_LogsTheErrorBehindA5xx(t *testing.T) {
+// A 5xx's log line carries the error behind it and nothing of the request: the
+// store fails after the request is read and checked, so what the request holds
+// is in reach of the log.
+func TestRoutes_LogTheErrorBehindA5xx(t *testing.T) {
 	const marker = "request-marker-9f3a"
+	fail := func(t *testing.T, rpc string, err error) (string, error) {
+		t.Helper()
+		var logs bytes.Buffer
+		fa := &fakeAnalyses{sendErr: err}
+		an := &analyses{createErr: err}
+		r := New(Config{
+			Store:    fakeStore{},
+			Analyses: an,
+			Handlers: service.New(service.Config{Store: fakeStore{}, Analyses: fa}),
+			Worker:   worker,
+			Runner:   &runner{},
+			Logger:   slog.New(slog.NewJSONHandler(&logs, nil)),
+		})
+		var got error
+		switch rpc {
+		case "SendAnalysisChatMessage":
+			_, got = r.SendAnalysisChatMessage(as(t, member), &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: marker})
+		case "CreateAnalysis":
+			_, got = r.CreateAnalysis(as(t, member), &v1.AnalysisCreateRequest{TopicId: topicID, AnalysisSpecId: specID, SpecRevision: 1})
+		}
+		return logs.String(), got
+	}
 	cases := []struct {
 		name    string
+		rpc     string
 		err     error
+		status  int
 		wantLog bool
 	}{
-		{"error - an unexpected store error is a 500, logged with its error", errors.New("connection refused"), true},
-		{"error - an unavailable store is a 503, logged", store.Unavailable, true},
-		{"error - a 4xx is not logged", store.NotFound, false},
+		{"error - a send's store error is a 500, logged with its error", "SendAnalysisChatMessage", errors.New("connection refused"), http.StatusInternalServerError, true},
+		{"error - a send's unavailable store is a 503, logged", "SendAnalysisChatMessage", store.Unavailable, http.StatusServiceUnavailable, true},
+		{"error - a send's 4xx is not logged", "SendAnalysisChatMessage", store.NotFound, http.StatusNotFound, false},
+		{"error - a create's store error is a 500, logged with its error", "CreateAnalysis", errors.New("connection refused"), http.StatusInternalServerError, true},
+		{"error - a create's 4xx is not logged", "CreateAnalysis", store.NotFound, http.StatusNotFound, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs bytes.Buffer
-			rt := New(Config{Store: failingStore{err: tc.err}, Analyses: &analyses{}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
-
-			_, err := rt.CreateAnalysis(as(t, member), &v1.AnalysisCreateRequest{TopicId: topicID, AnalysisSpecId: marker, SpecRevision: 1})
+			out, err := fail(t, tc.rpc, tc.err)
 
 			var e *server.Error
-			if !errors.As(err, &e) {
-				t.Fatalf("err = %v, want a *server.Error", err)
+			if !errors.As(err, &e) || e.Status != tc.status {
+				t.Fatalf("err = %v, want a *server.Error with status %d", err, tc.status)
 			}
-			out := logs.String()
 			if logged := strings.Contains(out, `"event":"request_failed"`); logged != tc.wantLog {
 				t.Fatalf("logged = %v, want %v: %s", logged, tc.wantLog, out)
 			}
 			if !tc.wantLog {
 				return
 			}
-			for _, want := range []string{tc.err.Error(), `"rpc":"CreateAnalysis"`, `"status":` + strconv.Itoa(e.Status), `"level":"ERROR"`} {
+			for _, want := range []string{tc.err.Error(), `"rpc":"` + tc.rpc + `"`, `"status":` + strconv.Itoa(tc.status), `"level":"ERROR"`} {
 				if !strings.Contains(out, want) {
 					t.Errorf("log %s lacks %s", out, want)
 				}
 			}
-			if strings.Contains(out, marker) {
-				t.Errorf("log carries the request: %s", out)
+			for _, leaked := range []string{marker, topicID, specID} {
+				if strings.Contains(out, leaked) {
+					t.Errorf("log carries the request's %q: %s", leaked, out)
+				}
+			}
+		})
+	}
+}
+
+func TestLogFault(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		wantLog string
+	}{
+		{"success - no error logs nothing", nil, ""},
+		{"error - a plain error answers 500, logged", errors.New("plain failure"), `"status":500`},
+		{"error - a typed 503, logged", unavailable("down"), `"status":503`},
+		{"error - a 4xx logs nothing", &server.Error{Status: http.StatusConflict, Code: "stale_revision"}, ""},
+		{"error - a status outside 100..599 answers 500, logged", &server.Error{Code: "zero"}, `"status":500`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			New(Config{Logger: slog.New(slog.NewJSONHandler(&logs, nil))}).logFault("X", tc.err)
+
+			if tc.wantLog == "" {
+				if logs.Len() != 0 {
+					t.Errorf("log = %s, want none", logs.String())
+				}
+				return
+			}
+			for _, want := range []string{tc.wantLog, tc.err.Error()} {
+				if !strings.Contains(logs.String(), want) {
+					t.Errorf("log = %s, want it to contain %s", logs.String(), want)
+				}
 			}
 		})
 	}
