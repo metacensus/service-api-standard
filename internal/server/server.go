@@ -57,35 +57,37 @@ func (s *Server) Handler() http.Handler {
 	// a runtime admitting RunBodyBytes, every other over the defaults. PathValue
 	// is named because the filter hides the StdMux.
 	std := apiserver.StdMux{ServeMux: mux}
-	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue, OnError: s.logFault})
-	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue, OnError: s.logFault})
+	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue, OnError: LogFault(s.logger)})
+	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue, OnError: LogFault(s.logger)})
 
 	return s.requestLogger(compressJSON(s.recoverPanic(mux)))
 }
 
-// logFault logs the error behind each 5xx a generated route answers: the
-// route, the status the client sees, the code and the error, never the
-// request, so no body, path or secret reaches the log. An error that is not a
-// *server.Error answers 500; a status below 500 logs nothing.
-func (s *Server) logFault(route string, err error) {
-	status := http.StatusInternalServerError
-	code := "internal"
-	var e *apiserver.Error
-	if errors.As(err, &e) && e != nil {
-		code = e.Code
-		if e.Status >= 100 && e.Status <= 599 {
-			status = e.Status
+// LogFault is the OnError that logs the error behind each 5xx an API route
+// answers: the route, the status the client sees, the code and the error,
+// never the request, so no body, path or secret reaches the log. An error that
+// is not an *apiserver.Error answers 500; a status below 500 logs nothing.
+func LogFault(logger *slog.Logger) func(route string, err error) {
+	return func(route string, err error) {
+		status := http.StatusInternalServerError
+		code := "internal"
+		var e *apiserver.Error
+		if errors.As(err, &e) && e != nil {
+			code = e.Code
+			if e.Status >= 100 && e.Status <= 599 {
+				status = e.Status
+			}
 		}
+		if status < http.StatusInternalServerError {
+			return
+		}
+		logger.Error("the request failed with a server error",
+			slog.String("event", "request_failed"),
+			slog.String("route", route),
+			slog.Int("status", status),
+			slog.String("code", code),
+			slog.String("error", err.Error()))
 	}
-	if status < http.StatusInternalServerError {
-		return
-	}
-	s.logger.Error("the request failed with a server error",
-		slog.String("event", "request_failed"),
-		slog.String("route", route),
-		slog.Int("status", status),
-		slog.String("code", code),
-		slog.String("error", err.Error()))
 }
 
 // compressJSON is Handler's compression; its options are constants, so an

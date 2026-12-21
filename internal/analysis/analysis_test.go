@@ -51,6 +51,8 @@ type fakeAnalyses struct {
 	session v1.AnalysisSandbox_Kind
 	// sessionErr fails AnalysisSessionSandbox.
 	sessionErr error
+	// sendErr fails SendAnalysisChatMessage, after the message is read.
+	sendErr error
 }
 
 func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ uint32) (*v1.AnalysisSpec, error) {
@@ -61,6 +63,9 @@ func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ ui
 }
 
 func (f *fakeAnalyses) SendAnalysisChatMessage(_ context.Context, m *v1.AnalysisChatMessage) error {
+	if f.sendErr != nil {
+		return f.sendErr
+	}
 	f.sent = append(f.sent, m)
 	m.Seq = uint32(len(f.sent))
 	return nil
@@ -192,6 +197,8 @@ type analyses struct {
 	created, updated []*v1.Analysis
 	runner, updater  string
 	postErr          error
+	// createErr fails CreateAnalysis, after the request is read and checked.
+	createErr error
 }
 
 func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision uint32) (*v1.AnalysisSpec, error) {
@@ -212,6 +219,9 @@ func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision
 }
 
 func (a *analyses) CreateAnalysis(_ context.Context, record *v1.Analysis, runner string) error {
+	if a.createErr != nil {
+		return a.createErr
+	}
 	a.created, a.runner = append(a.created, record), runner
 	return nil
 }
