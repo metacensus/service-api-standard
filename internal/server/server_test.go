@@ -3,6 +3,8 @@ package server
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 )
@@ -301,6 +304,135 @@ func TestServer_Compression(t *testing.T) {
 			}
 			if string(got) != tt.body {
 				t.Errorf("body differs from what the handler wrote: got %d bytes, want %d", len(got), len(tt.body))
+			}
+		})
+	}
+}
+
+// faulting mounts the topic routes over handlers that fail with err.
+type faulting struct{ err error }
+
+type faultingTopics struct {
+	apiserver.UnimplementedTopicRoutes
+	err error
+}
+
+func (f faulting) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
+	apiserver.RegisterTopicRoutes(mux, rt, faultingTopics{err: f.err})
+}
+
+func (f faultingTopics) GetTopic(context.Context, *v1.TopicGetRequest) (*v1.TopicSigned, error) {
+	return nil, f.err
+}
+
+func (f faultingTopics) CreateTopic(context.Context, *v1.TopicCreateRequest) (*v1.TopicSigned, error) {
+	return nil, f.err
+}
+
+// Each 5xx a generated route answers is logged once, with the route, status,
+// code and error behind it and nothing of the request; a 4xx logs nothing.
+func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
+	const (
+		bodyMarker = "body-marker-9f3a"
+		pathMarker = "path-marker-4c1d"
+	)
+	tests := []struct {
+		name       string
+		err        error
+		method     string
+		path       string
+		body       string
+		wantStatus int
+		wantRoute  string
+		wantCode   string
+		wantError  string
+	}{
+		{
+			name:       "error - a plain error is a 500, logged once with its error",
+			err:        errors.New("connection refused"),
+			method:     http.MethodPost,
+			path:       routes.Prefix + "/topic",
+			body:       `{"content":{"name":"` + bodyMarker + `"},"userSignature":{}}`,
+			wantStatus: http.StatusInternalServerError,
+			wantRoute:  "TopicRoutes.CreateTopic",
+			wantCode:   "internal",
+			wantError:  "connection refused",
+		},
+		{
+			name:       "error - a *server.Error 503 is logged with its code",
+			err:        &apiserver.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "store down", Err: errors.New("dial tcp: refused")},
+			method:     http.MethodGet,
+			path:       routes.Prefix + "/topic/" + pathMarker,
+			wantStatus: http.StatusServiceUnavailable,
+			wantRoute:  "TopicRoutes.GetTopic",
+			wantCode:   "unavailable",
+			wantError:  "store down",
+		},
+		{
+			name:       "error - a 4xx logs no request_failed line",
+			err:        &apiserver.Error{Status: http.StatusNotFound, Code: "not_found", Message: "no such topic"},
+			method:     http.MethodGet,
+			path:       routes.Prefix + "/topic/" + pathMarker,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "error - a 4xx on a write logs no request_failed line",
+			err:        &apiserver.Error{Status: http.StatusConflict, Code: "stale_revision", Message: "stale"},
+			method:     http.MethodPost,
+			path:       routes.Prefix + "/topic",
+			body:       `{"content":{"name":"` + bodyMarker + `"},"userSignature":{}}`,
+			wantStatus: http.StatusConflict,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, faulting{err: tt.err})
+			req, err := http.NewRequest(tt.method, h.http.URL+tt.path, strings.NewReader(tt.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := h.http.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tt.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, tt.wantStatus, b)
+			}
+
+			var failed []map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(h.logs.String()), "\n") {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("log line %q: %v", line, err)
+				}
+				if entry["event"] == "request_failed" {
+					failed = append(failed, entry)
+				}
+			}
+
+			if tt.wantRoute == "" {
+				if len(failed) != 0 {
+					t.Fatalf("request_failed lines = %v, want none", failed)
+				}
+				return
+			}
+			if len(failed) != 1 {
+				t.Fatalf("request_failed lines = %v, want exactly one", failed)
+			}
+			got := failed[0]
+			if got["level"] != "ERROR" || got["route"] != tt.wantRoute || got["status"] != float64(tt.wantStatus) || got["code"] != tt.wantCode {
+				t.Errorf("line = %v, want ERROR on %s with status %d and code %s", got, tt.wantRoute, tt.wantStatus, tt.wantCode)
+			}
+			if msg, _ := got["error"].(string); !strings.Contains(msg, tt.wantError) {
+				t.Errorf("error = %q, want it to contain %q", msg, tt.wantError)
+			}
+			line, _ := json.Marshal(got)
+			for _, leaked := range []string{bodyMarker, pathMarker} {
+				if strings.Contains(string(line), leaked) {
+					t.Errorf("line carries the request's %q: %s", leaked, line)
+				}
 			}
 		})
 	}
