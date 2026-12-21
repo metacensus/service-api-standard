@@ -10,7 +10,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: metacensus/skills/.github/workflows/dependabot-merge.yml@cfa3d46c0705923148b37ba90dc8a9d74340de33 # main
+    uses: metacensus/skills/.github/workflows/dependabot-merge.yml@bb1bba97c21907cb18a7427f906100eaaa8995c0 # main
     secrets:
       alerts-app-client-id: ${{ secrets.DEPENDABOT_ALERTS_APP_CLIENT_ID }}
       alerts-app-private-key: ${{ secrets.DEPENDABOT_ALERTS_APP_PRIVATE_KEY }}
