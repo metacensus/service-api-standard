@@ -8,6 +8,7 @@ package analysis
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -84,6 +85,12 @@ func New(cfg Config) *Routes {
 // stored message. A session's sandbox never changes once it opens, so the
 // store's read after the write is the one the write opened or found.
 func (r *Routes) SendAnalysisChatMessage(ctx context.Context, req *v1.AnalysisChatMessageSendRequest) (*v1.AnalysisChatMessage, error) {
+	record, err := r.sendAnalysisChatMessage(ctx, req)
+	r.logFault("SendAnalysisChatMessage", err)
+	return record, err
+}
+
+func (r *Routes) sendAnalysisChatMessage(ctx context.Context, req *v1.AnalysisChatMessageSendRequest) (*v1.AnalysisChatMessage, error) {
 	record, err := r.cfg.Handlers.SendAnalysisChatMessage(ctx, req)
 	if err != nil {
 		return nil, err
@@ -125,6 +132,12 @@ const wakeTimeout = 5 * time.Second
 // before anything is stored, and a worker that does not start leaves the
 // Analysis Failed behind a 503 that carries no id.
 func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateRequest) (*v1.Analysis, error) {
+	record, err := r.createAnalysis(ctx, req)
+	r.logFault("CreateAnalysis", err)
+	return record, err
+}
+
+func (r *Routes) createAnalysis(ctx context.Context, req *v1.AnalysisCreateRequest) (*v1.Analysis, error) {
 	caller, merr := r.member(ctx, req.GetTopicId())
 	if merr != nil {
 		return nil, merr
@@ -212,6 +225,33 @@ func callerOf(ctx context.Context) (string, *server.Error) {
 
 func unavailable(msg string) *server.Error {
 	return &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: msg}
+}
+
+// logFault logs the error behind a 5xx the route answers: the status the
+// client sees, the code, and the error, never the request, so no body or
+// secret reaches the log. An error that is not a *server.Error answers 500.
+func (r *Routes) logFault(rpc string, err error) {
+	if err == nil {
+		return
+	}
+	status := http.StatusInternalServerError
+	code := "internal"
+	var e *server.Error
+	if errors.As(err, &e) && e != nil {
+		code = e.Code
+		if e.Status >= 100 && e.Status <= 599 {
+			status = e.Status
+		}
+	}
+	if status < http.StatusInternalServerError {
+		return
+	}
+	r.cfg.Logger.Error("the request failed with a server error",
+		slog.String("event", "request_failed"),
+		slog.String("rpc", rpc),
+		slog.Int("status", status),
+		slog.String("code", code),
+		slog.String("error", err.Error()))
 }
 
 // mapErr turns a store error into the contract's response, as go/service's

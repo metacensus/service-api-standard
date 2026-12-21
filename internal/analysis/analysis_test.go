@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,57 @@ func TestCreateAnalysis(t *testing.T) {
 			}
 			if !strings.Contains(logs.String(), "analysis_unstarted") || strings.Contains(logs.String(), "post_error") != (tc.postErr != nil) {
 				t.Errorf("logged %s, want analysis_unstarted, with a post_error only when the post failed", logs.String())
+			}
+		})
+	}
+}
+
+// failingStore fails every membership read with err.
+type failingStore struct {
+	fakeStore
+	err error
+}
+
+func (f failingStore) GetMember(context.Context, string, string) (*v1.Member, error) {
+	return nil, f.err
+}
+
+func TestCreateAnalysis_LogsTheErrorBehindA5xx(t *testing.T) {
+	const marker = "request-marker-9f3a"
+	cases := []struct {
+		name    string
+		err     error
+		wantLog bool
+	}{
+		{"error - an unexpected store error is a 500, logged with its error", errors.New("connection refused"), true},
+		{"error - an unavailable store is a 503, logged", store.Unavailable, true},
+		{"error - a 4xx is not logged", store.NotFound, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			rt := New(Config{Store: failingStore{err: tc.err}, Analyses: &analyses{}, Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+
+			_, err := rt.CreateAnalysis(as(t, member), &v1.AnalysisCreateRequest{TopicId: topicID, AnalysisSpecId: marker, SpecRevision: 1})
+
+			var e *server.Error
+			if !errors.As(err, &e) {
+				t.Fatalf("err = %v, want a *server.Error", err)
+			}
+			out := logs.String()
+			if logged := strings.Contains(out, `"event":"request_failed"`); logged != tc.wantLog {
+				t.Fatalf("logged = %v, want %v: %s", logged, tc.wantLog, out)
+			}
+			if !tc.wantLog {
+				return
+			}
+			for _, want := range []string{tc.err.Error(), `"rpc":"CreateAnalysis"`, `"status":` + strconv.Itoa(e.Status), `"level":"ERROR"`} {
+				if !strings.Contains(out, want) {
+					t.Errorf("log %s lacks %s", out, want)
+				}
+			}
+			if strings.Contains(out, marker) {
+				t.Errorf("log carries the request: %s", out)
 			}
 		})
 	}
