@@ -17,12 +17,7 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
 
-  # A library-api bump opened by its release (deps/library-api-vX.Y.Z) turns on
-  # auto-merge, which waits for "Pull request success". A release carrying a
-  # `Breaking-Change:` trailer may change the shape of a stored record. Records
-  # are fixed forward and staging is reseeded, never migrated, so this fails
-  # until a person has reseeded staging and put the `staging-reseeded` label on
-  # the PR. Any other PR skips this job.
+  # A library-api bump with a Breaking-Change trailer fails until staging is reseeded (never migrated) and the PR is labelled staging-reseeded.
   reseed-gate:
     name: Reseed gate
     if: startsWith(github.head_ref, 'deps/library-api-v')
