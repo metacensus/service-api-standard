@@ -3,6 +3,8 @@ name: Pull request
 on:
   pull_request:
     branches: [main]
+    # labeled and unlabeled re-run the reseed gate when a person records the reseed.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -15,13 +17,58 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
 
+  # A library-api bump with a Breaking-Change trailer fails until staging is reseeded (never migrated) and the PR is labelled staging-reseeded.
+  reseed-gate:
+    name: Reseed gate
+    if: startsWith(github.head_ref, 'deps/library-api-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.base_ref }}
+      NEW: ${{ github.head_ref }}
+      LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+    steps:
+      - name: Fail a breaking release until staging is reseeded
+        run: |
+          new="${NEW#deps/library-api-}"
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$new" =~ $semver ]] || { echo "::error::$NEW does not name a library-api release"; exit 1; }
+          gomod=$(gh api "repos/$REPO/contents/go.mod?ref=$BASE" -H 'Accept: application/vnd.github.raw') \
+            || { echo "::error::reading go.mod on $BASE failed"; exit 1; }
+          old=$(awk '$1 == "github.com/metacensus/library-api" {print $2}' <<< "$gomod")
+          [[ "$old" =~ $semver ]] || { echo "::error::go.mod on $BASE does not require a library-api release"; exit 1; }
+          # Captured first, so a failed compare fails the gate instead of reading as no breaks.
+          out=$(gh api --paginate "repos/metacensus/library-api/compare/$old...$new" \
+            --jq '.commits[].commit.message | select(test("(^|\n)Breaking-Change:"))') \
+            || { echo "::error::comparing library-api $old...$new failed"; exit 1; }
+          if [ -z "$out" ]; then
+            echo "library-api $old to $new carries no Breaking-Change trailer." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ ",$LABELS," == *,staging-reseeded,* ]]; then
+            echo "Staging reseeded for library-api $new (label staging-reseeded)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          msg="library-api $old to $new carries a Breaking-Change trailer, so a stored record may change shape. Reseed staging from the new release, then add the staging-reseeded label to this PR to let it merge. Compare: https://github.com/metacensus/library-api/compare/$old...$new"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          gh pr view "$PR" --repo "$REPO" --json comments --jq '.comments[].body' | grep -q 'Staging reseed needed' \
+            || gh pr comment "$PR" --repo "$REPO" --body "**Staging reseed needed.** $msg" || true
+          echo "::error::$msg"
+          exit 1
+
   pull-request:
     name: Pull request success
-    needs: build
+    needs: [build, reseed-gate]
     # A skipped required check reads as passing, so this runs and fails instead.
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - if: needs.build.result != 'success'
+      - if: needs.build.result != 'success' || (needs.reseed-gate.result != 'success' && needs.reseed-gate.result != 'skipped')
         run: exit 1
