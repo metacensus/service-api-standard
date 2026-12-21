@@ -42,12 +42,17 @@ jobs:
       - name: Fail a breaking release until staging is reseeded
         run: |
           new="${NEW#deps/library-api-}"
-          old=$(gh api "repos/$REPO/contents/go.mod?ref=$BASE" -H 'Accept: application/vnd.github.raw' \
-            | awk '$1 == "github.com/metacensus/library-api" {print $2}')
-          [ -n "$old" ] || { echo "::error::go.mod on $BASE does not require github.com/metacensus/library-api"; exit 1; }
-          breaks=$(gh api --paginate "repos/metacensus/library-api/compare/$old...$new" \
-            --jq '.commits[].commit.message | select(test("(^|\n)Breaking-Change:"))' | grep -c '' || true)
-          if [ "$breaks" = 0 ]; then
+          semver='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$new" =~ $semver ]] || { echo "::error::$NEW does not name a library-api release"; exit 1; }
+          gomod=$(gh api "repos/$REPO/contents/go.mod?ref=$BASE" -H 'Accept: application/vnd.github.raw') \
+            || { echo "::error::reading go.mod on $BASE failed"; exit 1; }
+          old=$(awk '$1 == "github.com/metacensus/library-api" {print $2}' <<< "$gomod")
+          [[ "$old" =~ $semver ]] || { echo "::error::go.mod on $BASE does not require a library-api release"; exit 1; }
+          # Captured first, so a failed compare fails the gate instead of reading as no breaks.
+          out=$(gh api --paginate "repos/metacensus/library-api/compare/$old...$new" \
+            --jq '.commits[].commit.message | select(test("(^|\n)Breaking-Change:"))') \
+            || { echo "::error::comparing library-api $old...$new failed"; exit 1; }
+          if [ -z "$out" ]; then
             echo "library-api $old to $new carries no Breaking-Change trailer." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
