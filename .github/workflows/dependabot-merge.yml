@@ -1,5 +1,12 @@
 name: Dependabot merge
 
+# This merges only Dependabot's security-fix patch bumps. A library-api bump is
+# opened by library-api's release and merges itself once "Pull request success"
+# passes; pull_request.yml's reseed gate holds it while the release carries a
+# `Breaking-Change:` trailer, until staging is reseeded and the PR is labelled
+# staging-reseeded. Records are fixed forward and staging is reseeded, never
+# migrated.
+
 on:
   pull_request:
 

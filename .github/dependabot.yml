@@ -1,3 +1,5 @@
+# A library-api bump that may reach a stored record's shape waits for a staging
+# reseed: see the reseed gate in workflows/pull_request.yml.
 version: 2
 updates:
   - package-ecosystem: "gomod"
