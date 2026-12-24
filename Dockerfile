@@ -29,8 +29,9 @@ WORKDIR /app
 ENV PORT=3001
 
 # Alpine ships no trust store, and a managed Postgres is reached over verified
-# TLS.
-RUN apk add --no-cache ca-certificates
+# TLS. busybox is upgraded because the pinned base carries 1.38.0-r9, whose
+# HIGH findings are fixed in 1.38.0-r12 and later.
+RUN apk add --no-cache ca-certificates && apk upgrade --no-cache busybox
 
 COPY --from=builder /out/service /app/service
 
