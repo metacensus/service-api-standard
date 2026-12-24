@@ -127,6 +127,7 @@ func TestAdmission_Middleware(t *testing.T) {
 		{"success - the worker on an opened spec's conversation", "ListAnalysisChatMessages", spec("opened"), workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker posting its reply", "ReplyAnalysisChatMessage", spec("opened"), workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker reading an opened spec's analysis", "GetAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "of-opened"}, workerToken, http.StatusOK, "", identity, 1},
+		{"success - the worker reading the record of a run an opened spec reads", "GetRun", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker reading a run an opened spec reads", "GetResult", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusOK, "", identity, 1},
 		{"success - the worker on an opened spec's UpdateAnalysis, for go/service to refuse", "UpdateAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "of-opened"}, workerToken, http.StatusOK, "", identity, 1},
 		{"success - a token whose aud is a string", "GetAnalysisSpec", spec("opened"), audString, http.StatusOK, "", identity, 1},
@@ -134,6 +135,7 @@ func TestAdmission_Middleware(t *testing.T) {
 		{"error - the worker on a spec with no session", "ListAnalysisChatMessages", spec("closed"), workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on another topic", "GetAnalysisSpec", map[string]string{"topicId": "topic-2", "analysisSpecId": "opened"}, workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on a run no opened spec reads", "ListResults", map[string]string{"topicId": "topic-1", "runId": "other"}, workerToken, http.StatusForbidden, "not_member", "", 1},
+		{"error - the worker on the record of a run no opened spec reads", "GetRun", map[string]string{"topicId": "topic-1", "runId": "other"}, workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on a route its binding does not reach", "SendAnalysisChatMessage", spec("opened"), workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on UpdateAnalysis of a spec with no session", "UpdateAnalysis", map[string]string{"topicId": "topic-1", "analysisId": "other"}, workerToken, http.StatusForbidden, "not_member", "", 1},
 		{"error - the worker on a run write", "CreateResult", map[string]string{"topicId": "topic-1", "runId": "read"}, workerToken, http.StatusForbidden, "not_member", "", 1},
@@ -190,6 +192,7 @@ func TestAdmission_AnalysisBinding(t *testing.T) {
 	}{
 		{"success - its own Analysis", "GetAnalysis", analysis("running"), "", http.StatusOK},
 		{"success - its spec at its revision", "GetAnalysisSpec", bound, "?revision=2", http.StatusOK},
+		{"success - its revision's run record", "GetRun", run, "", http.StatusOK},
 		{"success - its revision's run", "ListResults", run, "", http.StatusOK},
 		{"success - a result of its revision's run", "GetResult", run, "", http.StatusOK},
 		{"success - its post", "UpdateAnalysis", analysis("running"), "", http.StatusOK},
@@ -198,6 +201,7 @@ func TestAdmission_AnalysisBinding(t *testing.T) {
 		{"error - its spec at its latest", "GetAnalysisSpec", bound, "", http.StatusForbidden},
 		{"error - its spec's conversation", "ListAnalysisChatMessages", bound, "", http.StatusForbidden},
 		{"error - another run", "ListResults", map[string]string{"topicId": "topic-1", "runId": "other"}, "", http.StatusForbidden},
+		{"error - another run's record", "GetRun", map[string]string{"topicId": "topic-1", "runId": "other"}, "", http.StatusForbidden},
 		{"error - its Analysis once finished", "GetAnalysis", analysis("finished"), "", http.StatusForbidden},
 		{"error - its run's write", "CreateResult", run, "", http.StatusForbidden},
 	}

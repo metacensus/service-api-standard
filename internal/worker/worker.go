@@ -31,7 +31,7 @@ import (
 // analysisRPCs are the RPCs the analysis agent reaches; Reach says which
 // records.
 var analysisRPCs = []string{
-	"GetAnalysis", "GetAnalysisSpec", "ListResults", "GetResult",
+	"GetAnalysis", "GetAnalysisSpec", "GetRun", "ListResults", "GetResult",
 	"ListAnalysisChatMessages", "ReplyAnalysisChatMessage", "UpdateAnalysis",
 }
 
@@ -262,7 +262,7 @@ func (b *Binding) reaches(r *http.Request, rpc string) (bool, error) {
 		reach.AnalysisID = r.PathValue("analysisId")
 	case "UpdateAnalysis":
 		reach.AnalysisID, reach.Finished = r.PathValue("analysisId"), true
-	case "ListResults", "GetResult":
+	case "GetRun", "ListResults", "GetResult":
 		reach.RunID = r.PathValue("runId")
 	case "GetAnalysisSpec":
 		reach.SpecID = r.PathValue("analysisSpecId")
