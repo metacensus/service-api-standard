@@ -68,6 +68,10 @@ type Config struct {
 	TemporalAddress   string
 	TemporalNamespace string
 	StatsTaskQueue    string
+	// FilesBucket names the S3 bucket that holds uploaded files' bytes, in
+	// AWSRegion; empty holds them in Postgres.
+	FilesBucket string
+	AWSRegion   string
 	// InstitutionKey is MetaCensus's P-256 signing key, which seals a finished
 	// run: read from the file INSTITUTION_KEY_FILE names, else made at load,
 	// when InstitutionKeyGenerated is set and seals do not outlive the process.
@@ -165,6 +169,11 @@ func Load(getenv func(string) string) (*Config, error) {
 		problems = append(problems, "TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all")
 	}
 
+	bucket, region := strings.TrimSpace(getenv("FILES_BUCKET")), strings.TrimSpace(getenv("AWS_REGION"))
+	if bucket != "" && region == "" {
+		problems = append(problems, "AWS_REGION is required with FILES_BUCKET: the bucket's region")
+	}
+
 	var key *ecdsa.PrivateKey
 	generated := false
 	rpID := strings.TrimSpace(getenv("INSTITUTION_RP_ID"))
@@ -207,7 +216,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
+	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], FilesBucket: bucket, AWSRegion: region, AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
 }
 
 // workerPair reads the service account name holds and the audience of its

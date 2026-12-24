@@ -139,6 +139,16 @@ func TestLoad(t *testing.T) {
 			wantProblems: []string{"TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all"},
 		},
 		{
+			name:     "success - the files bucket and its region",
+			override: map[string]string{"FILES_BUCKET": " metacensus-staging-files ", "AWS_REGION": " us-west-2 "},
+			want:     &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"}, FilesBucket: "metacensus-staging-files", AWSRegion: "us-west-2"},
+		},
+		{
+			name:         "error - the files bucket without its region",
+			override:     map[string]string{"FILES_BUCKET": "metacensus-staging-files"},
+			wantProblems: []string{"AWS_REGION is required with FILES_BUCKET: the bucket's region"},
+		},
+		{
 			name:         "error - review seed unknown",
 			override:     map[string]string{"REVIEW_SEED": "nope"},
 			wantProblems: []string{`REVIEW_SEED must be one of [dpyd] or empty (got "nope")`},

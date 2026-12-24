@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	contract "github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
@@ -34,6 +36,8 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/metacensus/service-api-standard/internal/config"
+	"github.com/metacensus/service-api-standard/internal/objectstore"
+	"github.com/metacensus/service-api-standard/internal/objectstore/s3test"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
 	"github.com/metacensus/service-api-standard/internal/signtest"
@@ -140,7 +144,8 @@ func TestServiceConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
+	pool := pgtest.Fresh(t)
+	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
 	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
@@ -260,6 +265,56 @@ func TestServiceConfig(t *testing.T) {
 		got, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) || resp.Header.Get("Content-Type") != "application/pdf" {
 			t.Errorf("GET file = %d %q (%s), want the PDF back", resp.StatusCode, got, resp.Header.Get("Content-Type"))
+		}
+	})
+
+	t.Run("success - with a files bucket, a PDF uploaded is held at its hash's key, not in Postgres, and read back", func(t *testing.T) {
+		client, bucket := s3test.Bucket(t)
+		bucketed := cfg
+		bucketed.Bytes = objectstore.New(pool, client, bucket)
+		bts := httptest.NewServer(server.New(0, api(bucketed, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+		t.Cleanup(bts.Close)
+		var pub v1.Publication
+		call(t, bts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
+		var version v1.PublicationVersion
+		call(t, bts, "/publication/"+pub.GetId()+"/version", token,
+			&v1.PublicationVersionCreateRequest{PublicationId: pub.GetId(), Stage: v1.PublicationVersion_VersionOfRecord}, http.StatusOK, &version)
+
+		pdf := []byte("%PDF-1.7\n% held in the bucket\n%%EOF\n")
+		sum := sha256.Sum256(pdf)
+		sha := hex.EncodeToString(sum[:])
+		var file v1.PublicationFile
+		call(t, bts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
+			PublicationVersionId: version.GetId(), Name: wrapperspb.String("version of record.pdf"), Bytes: pdf,
+		}, http.StatusOK, &file)
+
+		obj, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("publication-file/sha256/" + sha)})
+		if err != nil {
+			t.Fatalf("GetObject at the hash's key: %v", err)
+		}
+		held, _ := io.ReadAll(obj.Body)
+		_ = obj.Body.Close()
+		if !bytes.Equal(held, pdf) {
+			t.Errorf("object = %q, want the PDF", held)
+		}
+		var rows int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM publication_bytes WHERE sha256 = $1`, sha).Scan(&rows); err != nil || rows != 0 {
+			t.Errorf("publication_bytes rows for the PDF = %d (err %v), want none", rows, err)
+		}
+
+		req, err := http.NewRequest(http.MethodGet, bts.URL+routes.Prefix+"/publication/"+pub.GetId()+"/file/"+file.GetId(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := bts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) {
+			t.Errorf("GET file = %d %q, want the PDF back from the bucket", resp.StatusCode, got)
 		}
 	})
 
