@@ -14,6 +14,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/store"
 	"github.com/metacensus/library-api/go/store/storetest"
@@ -27,14 +28,14 @@ func TestBytes_Conformance(t *testing.T) {
 	storetest.RunBytes(t, storetest.BytesHarness{
 		Open: func(t *testing.T) store.Bytes {
 			client, bucket := s3test.Bucket(t)
-			return objectstore.New(pgtest.Shared(t), client, bucket)
+			return objectstore.New(pgtest.Shared(t), client, bucket, time.Now)
 		},
 	})
 }
 
 func TestBytes_PutBytes(t *testing.T) {
 	client, bucket := s3test.Bucket(t)
-	b := objectstore.New(pgtest.Shared(t), client, bucket)
+	b := objectstore.New(pgtest.Shared(t), client, bucket, time.Now)
 	sha, body := drafted(t)
 	if err := b.PutBytes(t.Context(), sha, body); err != nil {
 		t.Fatalf("PutBytes: %v", err)
@@ -49,6 +50,109 @@ func TestBytes_PutBytes(t *testing.T) {
 	if got := head.Metadata["kind"]; got != "publication-file" {
 		t.Errorf("kind metadata = %q, want publication-file", got)
 	}
+}
+
+func TestBytes_PutBytesConflicts(t *testing.T) {
+	tests := []struct {
+		name      string
+		conflicts int
+		wantErr   bool
+	}{
+		{name: "success - a conflicting write is retried, and lands", conflicts: 1},
+		{name: "error - a write that conflicts on every attempt fails", conflicts: 3, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, bucket := s3test.Bucket(t)
+			b := objectstore.New(pgtest.Shared(t), &failing{Objects: client, putConflicts: tt.conflicts}, bucket, time.Now)
+			sha, body := drafted(t)
+
+			err := b.PutBytes(t.Context(), sha, body)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("PutBytes = %v, want error %t", err, tt.wantErr)
+			}
+			assertHeld(t, b, sha, body, !tt.wantErr)
+		})
+	}
+}
+
+func TestBytes_SweepFails(t *testing.T) {
+	tests := []struct {
+		name string
+		// fail is told the first orphan's digest and returns the failure.
+		fail        func(first string) *failing
+		wantDeleted int
+	}{
+		{
+			name:        "error - a failed delete is joined, its object kept, and the next orphan still swept",
+			fail:        func(first string) *failing { return &failing{deleteFails: first} },
+			wantDeleted: 1,
+		},
+		{
+			name: "error - a failed list is returned, and nothing is deleted",
+			fail: func(string) *failing { return &failing{listFails: true} },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, bucket := s3test.Bucket(t)
+			pool := pgtest.Fresh(t)
+			first, firstBody := drafted(t)
+			second, secondBody := drafted(t)
+			f := tt.fail(first)
+			f.Objects = client
+			b := objectstore.New(pool, f, bucket, time.Now)
+			for sha, body := range map[string][]byte{first: firstBody, second: secondBody} {
+				if err := b.PutBytes(t.Context(), sha, body); err != nil {
+					t.Fatalf("PutBytes: %v", err)
+				}
+			}
+
+			deleted, err := b.Sweep(t.Context(), time.Now().Add(time.Hour))
+
+			if !errors.Is(err, errInjected) {
+				t.Errorf("Sweep error = %v, want the injected failure joined", err)
+			}
+			if deleted != tt.wantDeleted {
+				t.Errorf("Sweep deleted %d, want %d", deleted, tt.wantDeleted)
+			}
+			assertHeld(t, b, first, firstBody, true)
+			assertHeld(t, b, second, secondBody, tt.wantDeleted == 0)
+		})
+	}
+}
+
+var errInjected = errors.New("injected S3 failure")
+
+// failing fails the S3 calls its fields name and passes the rest to Objects.
+type failing struct {
+	objectstore.Objects
+	putConflicts int    // PutObject answers ConditionalRequestConflict this many times
+	deleteFails  string // DeleteObject of this digest fails
+	listFails    bool   // ListObjectsV2 fails
+}
+
+func (f *failing) PutObject(ctx context.Context, in *s3.PutObjectInput, opts ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	if f.putConflicts > 0 {
+		f.putConflicts--
+		return nil, &smithy.GenericAPIError{Code: "ConditionalRequestConflict", Message: "a concurrent write of the key"}
+	}
+	return f.Objects.PutObject(ctx, in, opts...)
+}
+
+func (f *failing) DeleteObject(ctx context.Context, in *s3.DeleteObjectInput, opts ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+	if aws.ToString(in.Key) == "publication-file/sha256/"+f.deleteFails {
+		return nil, errInjected
+	}
+	return f.Objects.DeleteObject(ctx, in, opts...)
+}
+
+func (f *failing) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if f.listFails {
+		return nil, errInjected
+	}
+	return f.Objects.ListObjectsV2(ctx, in, opts...)
 }
 
 func TestBytes_Sweep(t *testing.T) {
@@ -97,7 +201,7 @@ func TestBytes_Sweep(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client, bucket := s3test.Bucket(t)
 			pool := pgtest.Fresh(t)
-			b := objectstore.New(pool, client, bucket)
+			b := objectstore.New(pool, client, bucket, time.Now)
 			sha, body := drafted(t)
 			if err := b.PutBytes(t.Context(), sha, body); err != nil {
 				t.Fatalf("PutBytes: %v", err)
@@ -133,7 +237,7 @@ func TestBytes_SweepRacingPut(t *testing.T) {
 	client, bucket := s3test.Bucket(t)
 	pool := pgtest.Fresh(t)
 	gate := &gated{Objects: client, deleting: make(chan struct{}), release: make(chan struct{})}
-	b := objectstore.New(pool, gate, bucket)
+	b := objectstore.New(pool, gate, bucket, time.Now)
 	sha, body := drafted(t)
 	if err := b.PutBytes(t.Context(), sha, body); err != nil {
 		t.Fatalf("PutBytes: %v", err)

@@ -78,9 +78,7 @@ func run(logger *slog.Logger) int {
 			logger.Error("refusing to start", slog.String("error", err.Error()))
 			return 1
 		}
-		files := objectstore.New(pool, s3.NewFromConfig(awsCfg), cfg.FilesBucket)
-		svc.Bytes = files
-		sweeper := &objectstore.Sweeper{Bytes: files, Now: svc.Now, Logger: logger}
+		sweeper := &objectstore.Sweeper{Bytes: filesBucket(&svc, pool, cfg, s3.NewFromConfig(awsCfg)), Logger: logger}
 		var sweeping sync.WaitGroup
 		sweeping.Go(func() { sweeper.Run(ctx) })
 		// The sweep stops before the pool closes, however the server ends.
@@ -207,6 +205,14 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		},
 		EarlierInstitutionKeys: cfg.EarlierInstitutionKeys,
 	}
+}
+
+// filesBucket serves svc's bytes from the bucket cfg names, through objects,
+// and returns them for the sweep.
+func filesBucket(svc *service.Config, pool *pgxpool.Pool, cfg *config.Config, objects objectstore.Objects) *objectstore.Bytes {
+	files := objectstore.New(pool, objects, cfg.FilesBucket, svc.Now)
+	svc.Bytes = files
+	return files
 }
 
 // api is svc's handlers, with the analysis routes go/service leaves to this

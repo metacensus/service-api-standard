@@ -36,7 +36,6 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/metacensus/service-api-standard/internal/config"
-	"github.com/metacensus/service-api-standard/internal/objectstore"
 	"github.com/metacensus/service-api-standard/internal/objectstore/s3test"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
@@ -271,7 +270,7 @@ func TestServiceConfig(t *testing.T) {
 	t.Run("success - with a files bucket, a PDF uploaded is held at its hash's key, not in Postgres, and read back", func(t *testing.T) {
 		client, bucket := s3test.Bucket(t)
 		bucketed := cfg
-		bucketed.Bytes = objectstore.New(pool, client, bucket)
+		filesBucket(&bucketed, pool, &config.Config{FilesBucket: bucket}, client)
 		bts := httptest.NewServer(server.New(0, api(bucketed, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 		t.Cleanup(bts.Close)
 		var pub v1.Publication
