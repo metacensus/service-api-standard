@@ -204,12 +204,14 @@ type analyses struct {
 func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision uint32) (*v1.AnalysisSpec, error) {
 	confirmed := &v1.AnalysisConfirmation{Revision: revision}
 	plan := []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}
+	pooled := &v1.AnalysisComparability{Studies: []*v1.AnalysisComparability_Study{{PaperId: "papr:a", RowId: "row-1"}}}
 	specs := map[uint32]*v1.AnalysisSpec{
-		1: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan},
-		2: {Confirmation: confirmed, Plan: plan},
-		3: {Sandbox: v1.AnalysisSandbox_StatsPython, Plan: plan},
-		4: {Sandbox: v1.AnalysisSandbox_StatsR, Confirmation: confirmed, Plan: plan},
-		5: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed},
+		1: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan, Comparability: pooled},
+		2: {Confirmation: confirmed, Plan: plan, Comparability: pooled},
+		3: {Sandbox: v1.AnalysisSandbox_StatsPython, Plan: plan, Comparability: pooled},
+		4: {Sandbox: v1.AnalysisSandbox_StatsR, Confirmation: confirmed, Plan: plan, Comparability: pooled},
+		5: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Comparability: pooled},
+		6: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan},
 	}
 	held, ok := specs[revision]
 	if topic != topicID || spec != specID || !ok {
@@ -272,6 +274,7 @@ func TestCreateAnalysis(t *testing.T) {
 		{"error - an unknown revision", member, worker, false, nil, nil, create(9, py), "not_found", false},
 		{"error - an unconfirmed revision", member, worker, false, nil, nil, create(3, py), "unconfirmed", false},
 		{"error - a revision whose plan has no steps", member, worker, false, nil, nil, create(5, py), "analysis_invalid", false},
+		{"error - a revision naming no study", member, worker, false, nil, nil, create(6, py), "analysis_invalid", false},
 		{"error - no sandbox named", member, worker, false, nil, nil, create(2, v1.AnalysisSandbox_Unspecified), "sandbox_required", false},
 		{"error - a sandbox other than the revision's", member, worker, false, nil, nil, create(1, v1.AnalysisSandbox_StatsR), "invalid_content", false},
 		{"error - a sandbox no worker runs", member, worker, false, nil, nil, create(4, v1.AnalysisSandbox_Unspecified), "unavailable", false},

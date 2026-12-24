@@ -58,6 +58,16 @@ func holds(p *v1.Publication, id *v1.Identifier) bool {
 	return slices.ContainsFunc(p.GetIdentifiers(), func(have *v1.Identifier) bool { return proto.Equal(have, id) })
 }
 
+// holdPaper adds the work's paper to the topic and answers its id.
+func holdPaper(t *testing.T, ts *httptest.Server, token, topicID string) string {
+	t.Helper()
+	var pub v1.Publication
+	call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
+	var paper v1.Paper
+	call(t, ts, "/topic/"+topicID+"/paper", token, &v1.PaperCreateRequest{TopicId: topicID, PublicationId: pub.GetId()}, http.StatusOK, &paper)
+	return paper.GetId()
+}
+
 // holdRun creates the run an analysis spec selects from: the spec checks
 // refuse a selection that names no run the topic holds.
 func holdRun(t *testing.T, ts *httptest.Server, token, topicID string) *v1.Run {
@@ -66,6 +76,8 @@ func holdRun(t *testing.T, ts *httptest.Server, token, topicID string) *v1.Run {
 	call(t, ts, "/topic/"+topicID+"/run", token, &v1.RunCreateRequest{
 		TopicId: topicID, Name: "synthetic-r1",
 		Engine: &v1.RunEngine{Name: "engine", Version: "abc123", SourceSha256: digest("a")},
+		Roles:  []*v1.RunRole{{Name: "extractor", Model: &v1.Model{Provider: "anthropic", Name: "m"}, PromptSha256: digest("b")}},
+		Papers: []*v1.RunPaper{{PaperId: holdPaper(t, ts, token, topicID), InputSha256: digest("c"), Outcome: v1.RunPaper_Extracted}},
 		Frames: []*v1.RunFrame{{Version: "s001", Sha256: digest("f"), Entities: []*v1.RunFrame_Entity{{
 			Name: "arm", Key: []string{"label"},
 			Fields: []*v1.RunFrame_Field{
@@ -91,6 +103,11 @@ func selection(run *v1.Run) *v1.AnalysisSelection {
 		RunId: run.GetId(), SchemaVersion: "s001",
 		Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio,
 	}
+}
+
+// pooled names one study of a paper the run holds, so a spec's analysis has something to pool.
+func pooled(run *v1.Run) *v1.AnalysisComparability {
+	return &v1.AnalysisComparability{Studies: []*v1.AnalysisComparability_Study{{PaperId: run.GetPapers()[0].GetPaperId()}}}
 }
 
 func TestServiceConfig(t *testing.T) {
@@ -279,7 +296,7 @@ func TestServiceConfig(t *testing.T) {
 		topicPath := "/topic/" + url.PathEscape(held.GetId())
 		run := holdRun(t, ts, token, held.GetId())
 		var created, got v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: selection(run), Comparability: pooled(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(created.GetId())
 		call(t, ts, specPath, token, nil, http.StatusOK, &got)
 		if !proto.Equal(&got, &created) {
@@ -436,7 +453,15 @@ func (r *runner) Start(_ context.Context, a *v1.Analysis) error {
 // replies; bound to an Analysis, it reads what that Analysis runs on until it
 // posts; and it reaches nothing its bindings do not name.
 func TestWorkerAdmission(t *testing.T) {
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	ncbi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "efetch.fcgi") {
+			_, _ = io.WriteString(w, efetch)
+			return
+		}
+		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
+	}))
+	t.Cleanup(ncbi.Close)
+	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, ncbi.URL, "http://doi.invalid")
 	rn := &runner{}
 	ts := httptest.NewServer(server.New(0, api(cfg, analysisWorker(cfg.Analyses.(worker.Scope)), nil, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
@@ -479,7 +504,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - the worker bound to an Analysis reads what it runs on, until it posts", func(t *testing.T) {
 		var bound v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Comparability: pooled(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
 		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), Revision: 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -503,7 +528,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - a fit is marked after a seen result only when its revision was recorded after one", func(t *testing.T) {
 		var versioned v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &versioned)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Comparability: pooled(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &versioned)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(versioned.GetId())
 		// start confirms revision rev and starts an Analysis of it as the member.
 		start := func(rev uint32) *v1.Analysis {
@@ -534,7 +559,7 @@ func TestWorkerAdmission(t *testing.T) {
 		if got := finish(start(1), 1); !slices.Equal(got, []bool{false}) {
 			t.Errorf("first analysis after_result_seen = %v, want [false]", got)
 		}
-		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}, {Step: "s2", Call: "heterogeneity"}}}, http.StatusOK, nil)
+		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Comparability: pooled(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}, {Step: "s2", Call: "heterogeneity"}}}, http.StatusOK, nil)
 		if got := finish(start(2), 1, 2); !slices.Equal(got, []bool{false, true}) {
 			t.Errorf("second analysis after_result_seen = %v, want [false true]", got)
 		}
