@@ -66,6 +66,8 @@ func holdRun(t *testing.T, ts *httptest.Server, token, topicID string) *v1.Run {
 	call(t, ts, "/topic/"+topicID+"/run", token, &v1.RunCreateRequest{
 		TopicId: topicID, Name: "synthetic-r1",
 		Engine: &v1.RunEngine{Name: "engine", Version: "abc123", SourceSha256: digest("a")},
+		Roles:  []*v1.RunRole{{Name: "extractor", Model: &v1.Model{Provider: "anthropic", Name: "m"}, PromptSha256: digest("b")}},
+		Papers: []*v1.RunPaper{{PaperId: "papr:a", InputSha256: digest("c"), Outcome: v1.RunPaper_Extracted}},
 		Frames: []*v1.RunFrame{{Version: "s001", Sha256: digest("f"), Entities: []*v1.RunFrame_Entity{{
 			Name: "arm", Key: []string{"label"},
 			Fields: []*v1.RunFrame_Field{
@@ -93,9 +95,9 @@ func selection(run *v1.Run) *v1.AnalysisSelection {
 	}
 }
 
-// pooled names one study, so a spec's analysis has something to pool.
+// pooled names one study of the paper holdRun's run holds, so a spec's analysis has something to pool.
 func pooled() *v1.AnalysisComparability {
-	return &v1.AnalysisComparability{Studies: []*v1.AnalysisComparability_Study{{PaperId: "papr:a", RowId: "row-1"}}}
+	return &v1.AnalysisComparability{Studies: []*v1.AnalysisComparability_Study{{PaperId: "papr:a"}}}
 }
 
 func TestServiceConfig(t *testing.T) {
