@@ -29,3 +29,8 @@ func (b *Bytes) GetBytes(ctx context.Context, sha256 string) ([]byte, error) {
 	}
 	return body, nil
 }
+
+func (b *Bytes) DeleteBytes(ctx context.Context, sha256 string) error {
+	_, err := b.pool.Exec(ctx, `DELETE FROM publication_bytes WHERE sha256 = $1`, sha256)
+	return fail("DeleteBytes", err)
+}

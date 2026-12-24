@@ -23,7 +23,7 @@ type person struct {
 func enroll(t *testing.T, s *postgres.Store, email string) person {
 	t.Helper()
 	p := signtest.New(t, storetest.RPID, storetest.Origin)
-	u := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: email}}
+	u := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: email}}
 	u.Interpretation, u.UserSignature = p.Sign(u.GetContent())
 	if err := s.EnrollUser(context.Background(), u, p.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
