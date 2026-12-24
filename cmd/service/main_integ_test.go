@@ -93,6 +93,11 @@ func selection(run *v1.Run) *v1.AnalysisSelection {
 	}
 }
 
+// pooled names one study, so a spec's analysis has something to pool.
+func pooled() *v1.AnalysisComparability {
+	return &v1.AnalysisComparability{Studies: []*v1.AnalysisComparability_Study{{PaperId: "papr:a", RowId: "row-1"}}}
+}
+
 func TestServiceConfig(t *testing.T) {
 	var mu sync.Mutex
 	var ncbi []url.Values
@@ -279,7 +284,7 @@ func TestServiceConfig(t *testing.T) {
 		topicPath := "/topic/" + url.PathEscape(held.GetId())
 		run := holdRun(t, ts, token, held.GetId())
 		var created, got v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Selection: selection(run), Comparability: pooled(), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &created)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(created.GetId())
 		call(t, ts, specPath, token, nil, http.StatusOK, &got)
 		if !proto.Equal(&got, &created) {
@@ -479,7 +484,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - the worker bound to an Analysis reads what it runs on, until it posts", func(t *testing.T) {
 		var bound v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Comparability: pooled(), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &bound)
 		if err := cfg.Analyses.SetAnalysisConfirmation(t.Context(), &v1.AnalysisConfirmation{TopicId: held.GetId(), AnalysisSpecId: bound.GetId(), Revision: 1}); err != nil {
 			t.Fatal(err)
 		}
@@ -503,7 +508,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - a fit is marked after a seen result only when its revision was recorded after one", func(t *testing.T) {
 		var versioned v1.AnalysisSpec
-		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &versioned)
+		call(t, ts, topicPath+"/analysis-spec", token, &v1.AnalysisSpecCreateRequest{TopicId: held.GetId(), Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Comparability: pooled(), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}}, http.StatusOK, &versioned)
 		specPath := topicPath + "/analysis-spec/" + url.PathEscape(versioned.GetId())
 		// start confirms revision rev and starts an Analysis of it as the member.
 		start := func(rev uint32) *v1.Analysis {
@@ -534,7 +539,7 @@ func TestWorkerAdmission(t *testing.T) {
 		if got := finish(start(1), 1); !slices.Equal(got, []bool{false}) {
 			t.Errorf("first analysis after_result_seen = %v, want [false]", got)
 		}
-		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}, {Step: "s2", Call: "heterogeneity"}}}, http.StatusOK, nil)
+		call(t, ts, specPath, token, &v1.AnalysisSpecUpdateRequest{TopicId: held.GetId(), AnalysisSpecId: versioned.GetId(), ExpectedRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython, Selection: selection(run), Comparability: pooled(), Plan: []*v1.AnalysisStep{{Step: "s1", Call: "pool"}, {Step: "s2", Call: "heterogeneity"}}}, http.StatusOK, nil)
 		if got := finish(start(2), 1, 2); !slices.Equal(got, []bool{false, true}) {
 			t.Errorf("second analysis after_result_seen = %v, want [false true]", got)
 		}
