@@ -41,7 +41,7 @@ type dataset struct {
 }
 
 var datasets = map[string]dataset{
-	"dpyd": {file: "dpyd/methodology.json", topic: "DPYD genotype-guided 5-FU"},
+	"dpyd": {file: "dpyd/methodology.json", topic: "DPYD genotype-guided fluoropyrimidine therapy"},
 }
 
 var errUnknownAuthor = errors.New("author names no user")

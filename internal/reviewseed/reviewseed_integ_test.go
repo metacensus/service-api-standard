@@ -19,7 +19,7 @@ import (
 // is not a foreign key, so the topic needs no row.
 type records struct{}
 
-const topicName = "DPYD genotype-guided 5-FU"
+const topicName = "DPYD genotype-guided fluoropyrimidine therapy"
 
 func (records) ListTopics(context.Context) ([]*v1.TopicSigned, error) {
 	return []*v1.TopicSigned{{Id: "topic-1", Content: &v1.Topic{Name: topicName}, UserSignature: &v1.Signature{KeyId: "kid-1"}}}, nil
