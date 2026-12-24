@@ -37,7 +37,7 @@ func TestRunChats_ReplyQueuedBehindSaveIsStale(t *testing.T) {
 	}
 	done := make(chan error)
 	go func() {
-		done <- chats.ReplyRunChatMessage(ctx, &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Role: v1.AnalysisChatMessage_Agent,
+		done <- chats.ReplyRunChatMessage(ctx, &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Role: v1.AnalysisChatMessage_Agent, InReplyTo: 1,
 			Text: "because", Proposal: &v1.RunChatMessage_Proposal{BaseRevision: 0}})
 	}()
 	time.Sleep(300 * time.Millisecond) // let the reply queue on the run's lock
@@ -53,5 +53,45 @@ func TestRunChats_ReplyQueuedBehindSaveIsStale(t *testing.T) {
 	got, err := chats.ListRunChatMessages(ctx, topicID, runID, userID, 0)
 	if err != nil || len(got) != 1 {
 		t.Errorf("conversation = %v, %v, want the member's message alone", got, err)
+	}
+}
+
+// A member message holds one agent reply on the run chat, and a reply names a
+// member message of its member's conversation.
+func TestRunChats_OneReplyPerMemberMessage(t *testing.T) {
+	ctx := t.Context()
+	pool := pgtest.Fresh(t)
+	runs, chats := postgres.NewRuns(pool), postgres.NewRunChats(pool)
+	runID, topicID, userID := store.NewID(store.RunID), store.NewID(store.TopicID), store.NewID(store.UserID)
+	if err := runs.CreateRun(ctx, &v1.Run{Id: runID, TopicId: topicID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chats.SendRunChatMessage(ctx, &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Role: v1.AnalysisChatMessage_Member, Text: "why?"}); err != nil {
+		t.Fatal(err)
+	}
+	reply := func(to uint32) error {
+		return chats.ReplyRunChatMessage(ctx, &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Role: v1.AnalysisChatMessage_Agent, Text: "because", InReplyTo: to})
+	}
+	if err := reply(1); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		to   uint32
+		want store.Kind
+	}{
+		{"a second reply to one member message", 1, store.AlreadyExists},
+		{"a reply to the agent's message", 2, store.InvalidContent},
+		{"a reply to no message", 9, store.InvalidContent},
+		{"a reply to 0", 0, store.InvalidContent},
+	}
+	for _, tc := range cases {
+		if err := reply(tc.to); store.KindOf(err) != tc.want {
+			t.Errorf("%s: reply = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	got, err := chats.ListRunChatMessages(ctx, topicID, runID, userID, 0)
+	if err != nil || len(got) != 2 {
+		t.Errorf("conversation = %v, %v, want the member message and its one reply: a refusal stores nothing", got, err)
 	}
 }

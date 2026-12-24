@@ -48,7 +48,7 @@ func TestMount_LogsTheErrorBehindEach5xx(t *testing.T) {
 			sessions := auth.NewMemorySessions()
 			fa := &fakeAnalyses{sendErr: tt.err}
 			an := &analyses{createErr: tt.err}
-			handlers := service.New(service.Config{Store: fakeStore{}, Analyses: fa, Sessions: sessions})
+			handlers := service.New(service.Config{Store: fakeStore{}, Analyses: fa, Sessions: sessions, Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
 			mount := Mount{
 				Handlers: handlers,
 				Sessions: sessions,

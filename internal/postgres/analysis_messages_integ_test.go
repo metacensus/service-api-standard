@@ -73,6 +73,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 			t.Fatalf("send = %s, %v, want the session opened in StatsPython", sandbox, err)
 		}
 		reply := c.message(v1.AnalysisChatMessage_Agent, "the third is a duplicate")
+		reply.InReplyTo = first.GetSeq()
 		if err := c.as.ReplyAnalysisChatMessage(t.Context(), reply); err != nil {
 			t.Fatal(err)
 		}
@@ -126,6 +127,40 @@ func TestAnalyses_Conversation(t *testing.T) {
 		}
 	})
 
+	t.Run("error - a member message holds one reply, and a reply names a member message", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		asked, _, err := c.send("hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := func(to uint32) error {
+			m := c.message(v1.AnalysisChatMessage_Agent, "answer")
+			m.InReplyTo = to
+			return c.as.ReplyAnalysisChatMessage(t.Context(), m)
+		}
+		if err := reply(asked.GetSeq()); err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name string
+			to   uint32
+			want store.Kind
+		}{
+			{"a second reply to one member message", asked.GetSeq(), store.AlreadyExists},
+			{"a reply to the agent's message", 2, store.InvalidContent},
+			{"a reply to no message", 9, store.InvalidContent},
+			{"a reply to 0", 0, store.InvalidContent},
+		}
+		for _, tc := range cases {
+			if err := reply(tc.to); store.KindOf(err) != tc.want {
+				t.Errorf("%s: reply = %v, want %q", tc.name, err, tc.want)
+			}
+		}
+		if got := c.list(0); len(got) != 2 {
+			t.Errorf("list = %v, want the member message and its one reply: a refusal stores nothing", got)
+		}
+	})
+
 	t.Run("error - a proposal is held to the spec's latest revision and the session's sandbox", func(t *testing.T) {
 		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
 		if _, _, err := c.send("hello"); err != nil {
@@ -133,6 +168,7 @@ func TestAnalyses_Conversation(t *testing.T) {
 		}
 		propose := func(base uint32, sandbox v1.AnalysisSandbox_Kind) error {
 			m := c.message(v1.AnalysisChatMessage_Agent, "try this")
+			m.InReplyTo = 1
 			m.Proposal = &v1.AnalysisChatMessage_Proposal{BaseRevision: base, Sandbox: sandbox}
 			return c.as.ReplyAnalysisChatMessage(t.Context(), m)
 		}

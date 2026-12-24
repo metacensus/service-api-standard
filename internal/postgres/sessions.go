@@ -154,7 +154,7 @@ func (s *Sessions) mint(ctx context.Context, tx pgx.Tx, caller, session string) 
 	if err != nil {
 		return auth.Tokens{}, err
 	}
-	return auth.Tokens{Access: access, AccessExpiry: accessExp, Refresh: refresh}, nil
+	return auth.Tokens{Access: access, AccessExpiry: accessExp, Refresh: refresh, RefreshExpiry: refreshExp}, nil
 }
 
 func digest(token string) []byte {

@@ -47,6 +47,9 @@ func (c *RunChats) ReplyRunChatMessage(ctx context.Context, record *v1.RunChatMe
 		if !sent {
 			return store.NotFound
 		}
+		if err := checkReplyTo(ctx, tx, `run_messages WHERE run_id = $1 AND user_id = $2`, record.GetInReplyTo(), record.GetRunId(), record.GetUserId()); err != nil {
+			return err
+		}
 		if p := record.GetProposal(); p != nil {
 			latest, err := latestApproved(ctx, tx, record.GetRunId())
 			if err != nil {
