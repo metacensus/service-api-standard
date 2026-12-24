@@ -65,6 +65,7 @@ type Records interface {
 	ListProps(ctx context.Context, topicID string) ([]*v1.PropSigned, error)
 	GetUser(ctx context.Context, id string) (*v1.UserSigned, error)
 	ListKeys(ctx context.Context, userID string) ([]*v1.KeySigned, error)
+	GetMember(ctx context.Context, topicID, userID string) (*v1.Member, error)
 }
 
 // Papers is what Load reads of the topic's papers, which are unsigned.
@@ -112,10 +113,13 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 // Start loads the named dataset's methodology before it returns, an error
 // refusing the caller's start, then looks for its questions' topic in the
 // background every interval until they are all held or window passes: the
-// topic is seeded after the service boots. The topic and the Statement props
-// must be the author's; an empty author seeds no questions and logs a warning;
-// an unknown one warns once and is retried. The returned channel closes when
-// that work ends.
+// topic is seeded after the service boots. The topic must be the author's,
+// and a question comes only from a Statement prop by a member of it, as the
+// store derives membership: by default the author alone, with every-user
+// membership any enrolled user. A non-member's statement never becomes a
+// question. An empty author seeds no questions
+// and logs a warning; an unknown one warns once and is retried. The returned
+// channel closes when that work ends.
 func Start(ctx context.Context, name string, records Records, papers Papers, reviews store.Reviews, author string, log *slog.Logger, interval, window time.Duration) (<-chan struct{}, error) {
 	m, err := LoadMethodology(ctx, name, reviews, log)
 	if err != nil {
@@ -186,9 +190,11 @@ func authorKeyIDs(ctx context.Context, records Records, author string) (map[stri
 }
 
 // loadQuestions finds the author's topic and writes one question for each
-// Statement prop of the author's that the topic does not yet hold under this
+// Statement prop by a member of it that the topic does not yet hold under this
 // methodology, matched by text, resting on all the topic's papers. It reports
-// done when the topic exists with papers and every statement has its question.
+// done when the topic exists with papers and every member's statement has its
+// question. A membership read that fails other than NotFound writes nothing
+// and reports the error, for the next pass to retry.
 func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string, records Records, source Papers, reviews store.Reviews, log *slog.Logger) (bool, error) {
 	keys, err := authorKeyIDs(ctx, records, author)
 	if err != nil {
@@ -220,9 +226,25 @@ func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string
 	for _, p := range papers {
 		paperIDs = append(paperIDs, p.GetId())
 	}
+	member := map[string]bool{}
 	var texts []string
 	for _, p := range props {
-		if p.GetRemoval() == nil && p.GetAuthorId() == author && p.GetContent().GetType() == v1.Prop_Statement {
+		if p.GetRemoval() != nil || p.GetContent().GetType() != v1.Prop_Statement {
+			continue
+		}
+		by := p.GetAuthorId()
+		is, known := member[by]
+		if !known {
+			_, err := records.GetMember(ctx, topicID, by)
+			switch {
+			case err == nil:
+				is = true
+			case store.KindOf(err) != store.NotFound:
+				return false, fmt.Errorf("member %s: %w", by, err)
+			}
+			member[by] = is
+		}
+		if is {
 			text, _, _ := strings.Cut(p.GetContent().GetDescription(), sourceSeparator)
 			texts = append(texts, strings.TrimSpace(text))
 		}

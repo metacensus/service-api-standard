@@ -38,6 +38,10 @@ func (records) GetUser(context.Context, string) (*v1.UserSigned, error) {
 
 func (records) ListKeys(context.Context, string) ([]*v1.KeySigned, error) { return nil, nil }
 
+func (records) GetMember(_ context.Context, _, userID string) (*v1.Member, error) {
+	return &v1.Member{Id: userID}, nil
+}
+
 func (records) ListPapers(context.Context, string) ([]*v1.Paper, error) {
 	return []*v1.Paper{{Id: "pa1"}}, nil
 }
