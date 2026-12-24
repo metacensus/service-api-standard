@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/doi"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/metacensus/service-api-standard/internal/analysis"
 	"github.com/metacensus/service-api-standard/internal/config"
+	"github.com/metacensus/service-api-standard/internal/objectstore"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
 	"github.com/metacensus/service-api-standard/internal/server"
@@ -69,6 +72,21 @@ func run(logger *slog.Logger) int {
 			slog.String("event", "institution_key_generated"), slog.String("rp_id", cfg.InstitutionRPID))
 	}
 	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
+	if cfg.FilesBucket != "" {
+		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
+		if err != nil {
+			logger.Error("refusing to start", slog.String("error", err.Error()))
+			return 1
+		}
+		sweeper := &objectstore.Sweeper{Bytes: filesBucket(&svc, pool, cfg, s3.NewFromConfig(awsCfg)), Logger: logger}
+		var sweeping sync.WaitGroup
+		sweeping.Go(func() { sweeper.Run(ctx) })
+		// The sweep stops before the pool closes, however the server ends.
+		defer func() {
+			stop()
+			sweeping.Wait()
+		}()
+	}
 	if cfg.ReviewSeed != "" {
 		// The methodology loads before the service starts; the questions, once the seeded topic exists.
 		if _, err := reviewseed.Start(ctx, cfg.ReviewSeed, svc.Store, svc.Unsigned, svc.Reviews, cfg.ReviewSeedAuthor, logger, reviewseed.Interval, reviewseed.Window); err != nil {
@@ -187,6 +205,14 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		},
 		EarlierInstitutionKeys: cfg.EarlierInstitutionKeys,
 	}
+}
+
+// filesBucket serves svc's bytes from the bucket cfg names, through objects,
+// and returns them for the sweep.
+func filesBucket(svc *service.Config, pool *pgxpool.Pool, cfg *config.Config, objects objectstore.Objects) *objectstore.Bytes {
+	files := objectstore.New(pool, objects, cfg.FilesBucket, svc.Now)
+	svc.Bytes = files
+	return files
 }
 
 // api is svc's handlers, with the analysis routes go/service leaves to this
