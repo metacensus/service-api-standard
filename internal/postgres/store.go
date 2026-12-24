@@ -16,6 +16,7 @@ import (
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type Store struct {
@@ -312,6 +313,7 @@ type signed[C proto.Message] interface {
 	GetContent() C
 	GetInterpretation() *v1.Interpretation
 	GetUserSignature() *v1.Signature
+	GetRecorded() *timestamppb.Timestamp
 }
 
 // write runs fn with the marshalled record once the signature is callerID's and stands.
@@ -339,11 +341,13 @@ func write[C proto.Message](ctx context.Context, s *Store, op, callerID string, 
 	}))
 }
 
+// verify holds record's user signature to pub, then to the window around its
+// recorded, so a signature that does not verify is never SignatureStale.
 func verify[C proto.Message](s *Store, op string, pub *ecdsa.PublicKey, record signed[C]) error {
 	if err := signing.VerifyUser(pub, record.GetContent(), record.GetInterpretation(), record.GetUserSignature(), s.policy); err != nil {
 		return store.Errf(store.SignatureInvalid, op, err)
 	}
-	return nil
+	return store.Timely(record.GetUserSignature(), record.GetRecorded())
 }
 
 // queryer is what a pool and a transaction share.
