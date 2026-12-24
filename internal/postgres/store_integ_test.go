@@ -243,13 +243,13 @@ func TestStore_NulInContent(t *testing.T) {
 
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	userID := store.NewID(store.UserID)
-	user := &v1.UserSigned{Id: userID, Content: &v1.User{Email: "u@example.test"}}
+	user := &v1.UserSigned{Id: userID, Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
 	}
 
-	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a\x00b"}}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a\x00b"}}
 	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
 	if err := s.CreateTopic(ctx, userID, topic); store.KindOf(err) != store.InvalidContent {
 		t.Errorf("CreateTopic = %v, want InvalidContent", err)
@@ -263,7 +263,7 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 
 	enroll := func() (*v1.UserSigned, *signtest.Participant) {
 		me := signtest.New(t, storetest.RPID, storetest.Origin)
-		user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+		user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 		user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 		if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 			t.Fatalf("EnrollUser: %v", err)
@@ -296,13 +296,13 @@ func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
-	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
 	}
 	newTopic := func() *v1.TopicSigned {
-		topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+		topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a topic"}}
 		topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
 		return topic
 	}
@@ -318,7 +318,7 @@ func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
 	}
 
 	other := signtest.New(t, storetest.RPID, storetest.Origin)
-	key := &v1.KeySigned{Id: store.NewID(store.KeyID), Content: &v1.Key{UserId: user.GetId(), PublicKey: other.PublicKey}}
+	key := &v1.KeySigned{Id: store.NewID(store.KeyID), Recorded: timestamppb.Now(), Content: &v1.Key{UserId: user.GetId(), PublicKey: other.PublicKey}}
 	key.Interpretation, key.UserSignature = me.Sign(key.GetContent())
 	_, possession := other.Sign(key.GetContent())
 	if err := s.EnrollKey(ctx, user.GetId(), key, possession); store.KindOf(err) != store.Unauthenticated {
@@ -334,12 +334,12 @@ func TestStore_ReadRefusesRewrittenRecord(t *testing.T) {
 	s := postgres.New(pool, policy)
 	ctx := context.Background()
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
-	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
 	}
-	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a topic"}}
 	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
 	if err := s.CreateTopic(ctx, user.GetId(), topic); err != nil {
 		t.Fatalf("CreateTopic: %v", err)
@@ -392,12 +392,12 @@ func TestStore_RemovedRecordsVerifyOverKeptDigest(t *testing.T) {
 	s := postgres.New(pgtest.Fresh(t), policy)
 	ctx := context.Background()
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
-	user := &v1.UserSigned{Id: store.NewID(store.UserID), Content: &v1.User{Email: "u@example.test"}}
+	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
 	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
 		t.Fatalf("EnrollUser: %v", err)
 	}
-	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Content: &v1.Topic{Name: "a topic"}}
+	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a topic"}}
 	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
 	if err := s.CreateTopic(ctx, user.GetId(), topic); err != nil {
 		t.Fatalf("CreateTopic: %v", err)

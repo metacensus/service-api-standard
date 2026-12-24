@@ -110,6 +110,9 @@ func (d *DeviceLinks) ProveDeviceLink(ctx context.Context, id string, possession
 		if err := d.possesses(link, possession); err != nil {
 			return store.Errf(store.SignatureInvalid, op, err)
 		}
+		if err := store.Timely(&v1.Signature{Time: possession.GetTime()}, possession.GetRecorded()); err != nil {
+			return err
+		}
 		link.State, link.Possession = v1.DeviceLink_Proven, possession
 		doc, err := contract.Marshal(link)
 		if err != nil {
