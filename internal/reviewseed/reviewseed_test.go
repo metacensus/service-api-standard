@@ -29,9 +29,19 @@ type fakeRecords struct {
 	keys   map[string][]*v1.KeySigned
 	// members is the ids of the topic's members.
 	members map[string]bool
+	// memberErr, when set, is what every GetMember returns.
+	memberErr error
+	// memberCalls counts GetMember calls.
+	memberCalls *int
 }
 
 func (f fakeRecords) GetMember(_ context.Context, _, userID string) (*v1.Member, error) {
+	if f.memberCalls != nil {
+		*f.memberCalls++
+	}
+	if f.memberErr != nil {
+		return nil, f.memberErr
+	}
 	if f.members[userID] {
 		return &v1.Member{Id: userID}, nil
 	}
@@ -375,5 +385,30 @@ func TestStart_AuthorSigningUpLaterIsSeededAfterOneWarning(t *testing.T) {
 	}
 	if len(rv.questions) != 2 {
 		t.Errorf("questions = %d, want 2", len(rv.questions))
+	}
+}
+
+func TestStart_MembershipReadFailureWritesNothingAndRetries(t *testing.T) {
+	rec := records()
+	rec.memberErr = store.Errf(store.Unavailable, "GetMember", nil)
+	rv, logged := startOnce(t, rec, author, 20*time.Millisecond)
+	if len(rv.questions) != 0 {
+		t.Errorf("questions = %d, want none while membership cannot be read", len(rv.questions))
+	}
+	if !strings.Contains(logged, "event=review_seed_retry") {
+		t.Errorf("log = %q, want the failed pass logged for retry", logged)
+	}
+}
+
+func TestStart_ReadsEachAuthorsMembershipOncePerPass(t *testing.T) {
+	rec := records()
+	calls := 0
+	rec.memberCalls = &calls
+	rv, _ := startOnce(t, rec, author, time.Second)
+	if len(rv.questions) != 2 {
+		t.Fatalf("questions = %d, want 2", len(rv.questions))
+	}
+	if calls != 1 {
+		t.Errorf("GetMember calls = %d for two statements by one author in one pass, want 1", calls)
 	}
 }
