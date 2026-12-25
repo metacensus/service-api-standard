@@ -53,6 +53,17 @@ type fakeAnalyses struct {
 	sessionErr error
 	// sendErr fails SendAnalysisChatMessage, after the message is read.
 	sendErr error
+	// failed records the spec of each FailAnalysisSession; failErr fails it.
+	failed  []string
+	failErr error
+}
+
+func (f *fakeAnalyses) FailAnalysisSession(ctx context.Context, _, spec string, _ time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.failed = append(f.failed, spec)
+	return f.failErr
 }
 
 func (*fakeAnalyses) GetAnalysisSpec(_ context.Context, topic, spec string, _ uint32) (*v1.AnalysisSpec, error) {
@@ -177,6 +188,9 @@ func TestSendAnalysisChatMessage_WakesTheAgent(t *testing.T) {
 			}
 			if tc.woken == 1 && (ag.woke[0] != got || got.GetSeq() != 1 || ag.sandbox != tc.session) {
 				t.Errorf("woke with %v in %s, want the stored message %v in %s", ag.woke[0], ag.sandbox, got, tc.session)
+			}
+			if wantFailed := tc.logged == "analysis_agent_unwoken"; (len(fa.failed) == 1) != wantFailed {
+				t.Errorf("failed sessions = %v, want one: %v", fa.failed, wantFailed)
 			}
 			for _, event := range []string{"analysis_agent_unwoken", "analysis_session_unread"} {
 				if logged := strings.Contains(logs.String(), event); logged != (event == tc.logged) {
@@ -337,5 +351,34 @@ func TestCreateAnalysis(t *testing.T) {
 				t.Errorf("logged %s, want analysis_unstarted, with a post_error only when the post failed", logs.String())
 			}
 		})
+	}
+}
+
+// stalledAgent blocks until its ctx ends, as a Wake does when the workflow
+// engine is down, and returns why.
+type stalledAgent struct{}
+
+func (stalledAgent) Wake(ctx context.Context, _ v1.AnalysisSandbox_Kind, _ *v1.AnalysisChatMessage) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestSendAnalysisChatMessage_FailsTheSessionAfterATimedOutWake(t *testing.T) {
+	old := wakeTimeout
+	wakeTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { wakeTimeout = old })
+	fa := &fakeAnalyses{}
+	r := New(Config{
+		Store:    fakeStore{},
+		Analyses: fa,
+		Handlers: service.New(service.Config{Store: fakeStore{}, Analyses: fa, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})}),
+		Agent:    stalledAgent{},
+		Logger:   slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+	})
+	if _, err := r.SendAnalysisChatMessage(as(t, member), &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.failed) != 1 {
+		t.Errorf("failed sessions = %v, want one recorded under a live ctx", fa.failed)
 	}
 }

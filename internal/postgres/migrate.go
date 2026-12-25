@@ -41,22 +41,48 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
-	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	list, err := migrationsIn(migrationFiles)
 	if err != nil {
 		return err
 	}
+	for _, m := range list {
+		if err := apply(ctx, conn, m.path, m.name, m.version); err != nil {
+			return fmt.Errorf("migrate: %s: %w", m.name, err)
+		}
+	}
+	return nil
+}
+
+type migration struct {
+	path, name string
+	version    int
+}
+
+// migrationsIn lists fsys's migrations in filename order. A name without a
+// version, or a version an earlier file already holds, is refused before
+// anything is applied: Migrate records by version, so a repeat would be
+// skipped as applied.
+func migrationsIn(fsys fs.FS) ([]migration, error) {
+	files, err := fs.Glob(fsys, "migrations/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	var out []migration
+	seen := map[int]string{}
 	for _, path := range files { // Glob sorts by name
 		name := strings.TrimPrefix(path, "migrations/")
 		version, _, _ := strings.Cut(name, "_")
 		v, err := strconv.Atoi(version)
 		if err != nil {
-			return fmt.Errorf("migrate: %s: name must start with a version number", name)
+			return nil, fmt.Errorf("migrate: %s: name must start with a version number", name)
 		}
-		if err := apply(ctx, conn, path, name, v); err != nil {
-			return fmt.Errorf("migrate: %s: %w", name, err)
+		if other, ok := seen[v]; ok {
+			return nil, fmt.Errorf("migrate: %s: version %d repeats %s", name, v, other)
 		}
+		seen[v] = name
+		out = append(out, migration{path, name, v})
 	}
-	return nil
+	return out, nil
 }
 
 func apply(ctx context.Context, conn *pgx.Conn, path, name string, version int) error {
