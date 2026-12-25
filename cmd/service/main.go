@@ -1,5 +1,7 @@
 // Command service is the MetaCensus API over Postgres: it wires a
-// postgres-backed store.Store into metacensus/library-api's go/service and serves it.
+// postgres-backed store.Store, and sessions, login challenges, rate counts and
+// provider pacing in Valkey, into metacensus/library-api's go/service and
+// serves it.
 package main
 
 import (
@@ -16,10 +18,12 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/doi"
 	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/valkey"
 	"golang.org/x/time/rate"
 
 	"github.com/metacensus/service-api-standard/internal/analysis"
@@ -62,6 +66,13 @@ func run(logger *slog.Logger) int {
 	}
 	defer pool.Close()
 
+	store, err := valkey.New(cfg.Valkey)
+	if err != nil {
+		logger.Error("refusing to start", slog.String("error", err.Error()))
+		return 1
+	}
+	defer store.Close()
+
 	if cfg.EveryUserMember {
 		logger.Warn("EVERY_USER_MEMBER is on: every enrolled user is a member of every topic; staging only, never production",
 			slog.String("event", "every_user_member"))
@@ -70,7 +81,7 @@ func run(logger *slog.Logger) int {
 		logger.Warn("INSTITUTION_KEY_FILE is unset: the institution key was made at start, so seals will not verify after a restart",
 			slog.String("event", "institution_key_generated"), slog.String("rp_id", cfg.InstitutionRPID))
 	}
-	svc := serviceConfig(pool, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL)
+	svc := serviceConfig(pool, store, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL, logger)
 	if cfg.FilesBucket != "" {
 		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
 		if err != nil {
@@ -150,36 +161,38 @@ const (
 // doiRate is a modest courtesy to doi.org, which asks only for polite use.
 const doiRate = 5
 
-// serviceConfig is what the process serves; pubmedBase is the NCBI endpoint
-// its Resolver and Searcher call, doiBase the doi.org endpoint its Resolver
-// falls back to.
-func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase string) service.Config {
+// serviceConfig is what the process serves, its records in pool and its
+// sessions, challenges, rate counts and provider pacing in store, which every
+// replica shares; pubmedBase is the NCBI endpoint its Resolver and Searcher
+// call, doiBase the doi.org endpoint its Resolver falls back to.
+func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config, pubmedBase, doiBase string, logger *slog.Logger) service.Config {
 	perSecond := rate.Limit(unkeyedRate)
 	if cfg.NCBIAPIKey != "" {
 		perSecond = keyedRate
 	}
-	limiter := rate.NewLimiter(perSecond, 1)
 	provider := pubmed.New(pubmed.Config{
 		BaseURL: pubmedBase,
 		APIKey:  cfg.NCBIAPIKey,
 		Tool:    "service-api-standard",
 		// A hung NCBI fails the request instead of holding it.
 		HTTPClient: &http.Client{Timeout: providerTimeout},
-		Wait:       limiter.Wait,
+		Wait:       pace(store, "pubmed", perSecond, cfg.Replicas, logger),
 	})
 	doiProvider := doi.New(doi.Config{
 		BaseURL:    doiBase,
 		HTTPClient: &http.Client{Timeout: providerTimeout},
-		Wait:       rate.NewLimiter(doiRate, 1).Wait,
+		Wait:       pace(store, "doi", doiRate, cfg.Replicas, logger),
 	})
 	now := time.Now
 	policy := signing.ParticipantPolicy(cfg.AllowedOrigins...)
 	return service.Config{
 		// Built here, not defaulted by service.New, so the analysis routes
 		// mounted beside go/service's resolve the same sessions and every
-		// replica spends the same challenges, on the clock go/service is given.
-		Sessions:        postgres.NewSessions(pool, postgres.SessionsConfig{Now: now}),
-		Challenges:      postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
+		// replica spends the same challenges and counts the same limits, on
+		// the clock go/service is given.
+		Sessions:        valkey.NewSessions(store, valkey.SessionsConfig{Now: now}),
+		Challenges:      valkey.NewChallenges(store, auth.ChallengeConfig{Now: now}),
+		Counters:        valkey.NewCounters(store, now),
 		Now:             now,
 		Store:           postgres.New(pool, policy, storeOptions(cfg)...),
 		Unsigned:        postgres.NewUnsigned(pool),

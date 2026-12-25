@@ -40,6 +40,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
 	"github.com/metacensus/service-api-standard/internal/signtest"
+	"github.com/metacensus/service-api-standard/internal/valkeytest"
 	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
@@ -144,7 +145,7 @@ func TestServiceConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool := pgtest.Fresh(t)
-	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
+	cfg := serviceConfig(pool, valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL, slog.New(slog.DiscardHandler))
 	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
@@ -527,7 +528,7 @@ func TestWorkerAdmission(t *testing.T) {
 		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
 	}))
 	t.Cleanup(ncbi.Close)
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, ncbi.URL, "http://doi.invalid")
+	cfg := serviceConfig(pgtest.Fresh(t), valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}}, ncbi.URL, "http://doi.invalid", slog.New(slog.DiscardHandler))
 	rn := &runner{}
 	ts := httptest.NewServer(server.New(0, api(cfg, analysisWorker(cfg.Analyses.(worker.Scope)), nil, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
@@ -681,7 +682,7 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid")
+	cfg := serviceConfig(pool, valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
 	var analysisBinding, runChatBinding *worker.Binding
 	if analysis {
 		analysisBinding = analysisWorker(cfg.Analyses.(worker.Scope))
@@ -884,8 +885,68 @@ func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Messag
 }
 
 func TestServiceConfig_HoldsDeviceLinks(t *testing.T) {
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	cfg := serviceConfig(pgtest.Fresh(t), valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
 	if cfg.DeviceLinks == nil {
 		t.Error("serviceConfig(...).DeviceLinks = nil, want the Postgres store")
 	}
+}
+
+// TestServiceConfigCarriesRateLimits: the limits' switch and the proxy hop
+// count reach the handlers, and every replica counts them in the store.
+func TestServiceConfigCarriesRateLimits(t *testing.T) {
+	cfg := serviceConfig(nil, valkeytest.Client(t), &config.Config{TrustedProxyHops: 1, RateLimitDisabled: true}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	if want := (service.RateLimits{Disabled: true, TrustedProxyHops: 1}); cfg.RateLimits != want {
+		t.Errorf("RateLimits = %+v, want %+v", cfg.RateLimits, want)
+	}
+	if cfg.Counters == nil {
+		t.Error("Counters = nil, want the store's")
+	}
+}
+
+// TestServiceConfig_StoreDown: sessions and challenges fail closed. With the
+// store down a request behind a session, and a login, answer 503, while a
+// request needing no session is served.
+func TestServiceConfig_StoreDown(t *testing.T) {
+	institution, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valkeyClient, stop := valkeytest.Outage(t)
+	cfg := serviceConfig(pgtest.Fresh(t), valkeyClient, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig}, http.StatusOK, &session)
+	stop()
+
+	tests := []struct {
+		name  string
+		path  string
+		token string
+		in    proto.Message
+		want  int
+	}{
+		{name: "error - a request behind a session", path: "/self", token: session.GetToken(), want: http.StatusServiceUnavailable},
+		{name: "error - a login challenge", path: "/login-challenge", in: &v1.LoginChallengeCreateRequest{}, want: http.StatusServiceUnavailable},
+		{name: "success - the institution's keys need no session", path: "/institution/key", want: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			call(t, ts, tt.path, tt.token, tt.in, tt.want, nil)
+		})
+	}
+	t.Run("success - the liveness probe", func(t *testing.T) {
+		resp, err := ts.Client().Get(ts.URL + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET /healthz = %d, want 200", resp.StatusCode)
+		}
+	})
 }

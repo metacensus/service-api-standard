@@ -31,6 +31,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
 	"github.com/metacensus/service-api-standard/internal/signtest"
+	"github.com/metacensus/service-api-standard/internal/valkeytest"
 )
 
 func digest(hex string) string { return "sha256:" + strings.Repeat(hex, 64) }
@@ -42,7 +43,7 @@ func digest(hex string) string { return "sha256:" + strings.Repeat(hex, 64) }
 func TestRunSeal(t *testing.T) {
 	load := func(institution map[string]string) *config.Config {
 		t.Helper()
-		env := map[string]string{"DATABASE_URL": "postgres://unused", "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"}
+		env := map[string]string{"DATABASE_URL": "postgres://unused", "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1", "VALKEY_SENTINELS": "unused:26379", "VALKEY_MASTER_SET": "unused"}
 		maps.Copy(env, institution)
 		cfg, err := config.Load(func(key string) string { return env[key] })
 		if err != nil {
@@ -59,9 +60,9 @@ func TestRunSeal(t *testing.T) {
 		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
 	}))
 	t.Cleanup(ncbi.Close)
-	pool := pgtest.Fresh(t)
+	pool, valkeyClient := pgtest.Fresh(t), valkeytest.Client(t)
 	serve := func(cfg *config.Config) *httptest.Server {
-		svc := serviceConfig(pool, cfg, ncbi.URL, "http://doi.invalid")
+		svc := serviceConfig(pool, valkeyClient, cfg, ncbi.URL, "http://doi.invalid", slog.New(slog.DiscardHandler))
 		ts := httptest.NewServer(server.New(0, api(svc, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 		t.Cleanup(ts.Close)
 		return ts

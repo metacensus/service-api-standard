@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"testing"
@@ -31,6 +32,16 @@ const (
 	// The database's name on the shared network, and its throwaway credentials.
 	dbHost = "postgres"
 	dbURL  = "postgres://service:service@" + dbHost + ":5432/service?sslmode=disable"
+
+	valkeyImage = "valkey/valkey:9.0.1-alpine"
+	// The store's primary and its Sentinel on the shared network, and their
+	// throwaway credentials. The Sentinel admits a named user alone.
+	valkeyHost       = "valkey"
+	sentinelHost     = "sentinel"
+	masterSet        = "primary-set"
+	valkeyPassword   = "store-password"
+	sentinelUser     = "sentinel"
+	sentinelPassword = "sentinel-password"
 
 	rpID   = "integration.invalid"
 	origin = "https://" + rpID
@@ -115,6 +126,38 @@ func startPostgres(t *testing.T, ctx context.Context, netName string) {
 	})
 }
 
+// startValkey runs the store's primary and a Sentinel watching it on netName.
+func startValkey(t *testing.T, ctx context.Context, netName string) {
+	t.Helper()
+	start(t, ctx, testcontainers.ContainerRequest{
+		Image:          valkeyImage,
+		Cmd:            []string{"valkey-server", "--requirepass", valkeyPassword},
+		Networks:       []string{netName},
+		NetworkAliases: map[string][]string{netName: {valkeyHost}},
+		WaitingFor:     wait.ForLog("Ready to accept connections").WithStartupTimeout(bootTimeout),
+	})
+	conf := fmt.Sprintf("port 26379\nuser default off\nuser %s on >%s +@all\n"+
+		"sentinel resolve-hostnames yes\nsentinel announce-hostnames yes\n"+
+		"sentinel monitor %s %s 6379 1\nsentinel auth-pass %s %s\n",
+		sentinelUser, sentinelPassword, masterSet, valkeyHost, masterSet, valkeyPassword)
+	start(t, ctx, testcontainers.ContainerRequest{
+		Image:          valkeyImage,
+		Cmd:            []string{"sh", "-c", "printf '" + conf + "' > /tmp/sentinel.conf && exec valkey-sentinel /tmp/sentinel.conf"},
+		Networks:       []string{netName},
+		NetworkAliases: map[string][]string{netName: {sentinelHost}},
+		WaitingFor:     wait.ForLog("+monitor master " + masterSet).WithStartupTimeout(bootTimeout),
+	})
+}
+
+// valkeyEnv is the environment that reaches startValkey's store.
+var valkeyEnv = map[string]string{
+	"VALKEY_SENTINELS":         sentinelHost + ":26379",
+	"VALKEY_MASTER_SET":        masterSet,
+	"VALKEY_PASSWORD":          valkeyPassword,
+	"VALKEY_SENTINEL_USER":     sentinelUser,
+	"VALKEY_SENTINEL_PASSWORD": sentinelPassword,
+}
+
 // TestRefusesToBoot: a service that serves against no database would answer
 // every request with a 5xx, so it must fail at startup instead.
 func TestRefusesToBoot(t *testing.T) {
@@ -125,7 +168,7 @@ func TestRefusesToBoot(t *testing.T) {
 		{"error - no DATABASE_URL", map[string]string{}},
 		{"error - Postgres unreachable", map[string]string{
 			"DATABASE_URL":    "postgres://service:service@127.0.0.1:1/service?sslmode=disable&connect_timeout=3",
-			"ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1",
+			"ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1", "VALKEY_SENTINELS": "127.0.0.1:1", "VALKEY_MASTER_SET": masterSet,
 		}},
 	}
 
@@ -146,11 +189,12 @@ func TestRefusesToBoot(t *testing.T) {
 }
 
 // startService runs the image on netName against the shared Postgres and
-// returns a client for it.
+// Valkey and returns a client for it.
 func startService(t *testing.T, ctx context.Context, netName string) *client {
 	t.Helper()
-	req := serviceRequest(t, map[string]string{"DATABASE_URL": dbURL, "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"},
-		wait.ForHTTP("/healthz").WithPort(servicePort).WithStartupTimeout(bootTimeout))
+	env := map[string]string{"DATABASE_URL": dbURL, "ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1"}
+	maps.Copy(env, valkeyEnv)
+	req := serviceRequest(t, env, wait.ForHTTP("/healthz").WithPort(servicePort).WithStartupTimeout(bootTimeout))
 	req.Networks = []string{netName}
 	container := start(t, ctx, req)
 
@@ -203,12 +247,13 @@ func refreshCookie(t *testing.T, header http.Header) string {
 	return ""
 }
 
-// TestServes boots the image against a real Postgres and drives the API over
-// HTTP. The journey only works if migrations ran at boot.
+// TestServes boots the image against a real Postgres and Valkey and drives
+// the API over HTTP. The journey only works if migrations ran at boot.
 func TestServes(t *testing.T) {
 	ctx := context.Background()
 	netName := newNetwork(t, ctx)
 	startPostgres(t, ctx, netName)
+	startValkey(t, ctx, netName)
 
 	api := startService(t, ctx, netName)
 
@@ -275,12 +320,13 @@ func TestServes(t *testing.T) {
 	})
 }
 
-// TestSessionSurvivesRestart: sessions live in Postgres, so a fresh service
-// on the same database resolves and rotates what the first one issued.
+// TestSessionSurvivesRestart: sessions live in Valkey, so a fresh service on
+// the same store resolves and rotates what the first one issued.
 func TestSessionSurvivesRestart(t *testing.T) {
 	ctx := context.Background()
 	netName := newNetwork(t, ctx)
 	startPostgres(t, ctx, netName)
+	startValkey(t, ctx, netName)
 
 	a := startService(t, ctx, netName)
 	_, access, refresh := signUp(t, a, signtest.New(t, rpID, origin))
