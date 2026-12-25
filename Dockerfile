@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # --- Runner stage ------------------------------------------------------------
 # Pinned by digest so a rebuild gets the same base; Dependabot bumps the
 # digest and the nightly image scan catches a finding still unfixed.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runner
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runner
 WORKDIR /app
 ENV PORT=3001
 
