@@ -107,9 +107,9 @@ func TestSessions_RevokeCallerConcurrentRefresh(t *testing.T) {
 	ctx := t.Context()
 	pool := pgtest.Shared(t)
 	s := postgres.NewSessions(pool, postgres.SessionsConfig{})
-	for round := range 20 {
+	const lineages = 16
+	for round := range 50 {
 		caller := fmt.Sprintf("revoke-caller-%d-%d", round, time.Now().UnixNano())
-		const lineages = 4
 		var toks []auth.Tokens
 		for range lineages + 1 {
 			tok, err := s.Issue(ctx, caller)
@@ -118,15 +118,32 @@ func TestSessions_RevokeCallerConcurrentRefresh(t *testing.T) {
 			}
 			toks = append(toks, tok)
 		}
+		start := make(chan struct{})
+		errs := make(chan error, lineages+1)
 		var wg sync.WaitGroup
 		for _, tok := range toks[:lineages] {
-			wg.Go(func() { _, _, _ = s.Refresh(ctx, tok.Refresh) })
+			wg.Go(func() {
+				<-start
+				if _, _, err := s.Refresh(ctx, tok.Refresh); err != nil && err.Error() != "auth: refresh token not found" {
+					errs <- err
+				}
+			})
 		}
-		wg.Go(func() { _ = s.Revoke(ctx, toks[lineages].Refresh) })
+		wg.Go(func() {
+			<-start
+			if err := s.Revoke(ctx, toks[lineages].Refresh); err != nil {
+				errs <- err
+			}
+		})
+		close(start)
 		if err := s.RevokeCaller(ctx, caller); err != nil {
 			t.Fatalf("RevokeCaller: %v", err)
 		}
 		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Errorf("a racing Refresh or Revoke = %v, want nil or the refusal", err)
+		}
 
 		var rows int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM session_tokens WHERE caller_id = $1`, caller).Scan(&rows); err != nil {
