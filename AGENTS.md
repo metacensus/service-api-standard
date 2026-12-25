@@ -8,7 +8,7 @@ A route is added in the contract first, then given a store method here. One exce
 
 Each record is stored whole as protojson (`go/contract.MarshalOptions`) in a `jsonb` column; only the fields a constraint needs are lifted into real columns. Two reasons:
 
-- **Reads return the record exactly as written** (api's `go/store`, "Verification is inherited"), down to the nanosecond. `timestamptz` keeps microseconds; the protojson string keeps all nine digits, and the conformance suite checks it.
+- **Reads return the record exactly as written** (library-api's `go/store`, "Verification is inherited"), down to the nanosecond. `timestamptz` keeps microseconds; the protojson string keeps all nine digits, and the conformance suite checks it.
 - **A field added to the contract needs no migration.** Only a new table, index or constraint does.
 
 Emails are compared byte-exact: folding case here would make this backend disagree with `service-api-chain`.
@@ -24,7 +24,7 @@ How tests here are isolated from each other:
 - **A template database**: migrations run once into it, and every database a test touches is cloned from it. `pgtest` owns the container; pick `Shared` or `Fresh` by its doc.
 - **Not a transaction per test**: every store method commits its own transaction, so a test cannot wrap it. **Not a schema per test**: it couples the code under test to `search_path` and re-runs migrations each time.
 
-For an assistant writing a new store test: prove a promise of api's `go/store` by adding it to `storetest` in `metacensus/library-api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
+For an assistant writing a new store test: prove a promise of library-api's `go/store` by adding it to `storetest` in `metacensus/library-api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
 
 ## Not yet
 
