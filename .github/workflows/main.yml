@@ -45,7 +45,7 @@ jobs:
           MAIN_IMAGE_ROLE_ARN: ${{ vars.MAIN_IMAGE_ROLE_ARN }}
         run: |
           if [ -z "$MAIN_IMAGE_ROLE_ARN" ]; then
-            echo "::error title=Missing variable::MAIN_IMAGE_ROLE_ARN is not set. Set it to this app's push role from metacensus/terraform's aws/ main_images output: gh variable set MAIN_IMAGE_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
+            echo "::error title=Missing variable::MAIN_IMAGE_ROLE_ARN is not set. Set it to this app's push role from the infrastructure's main_images output: gh variable set MAIN_IMAGE_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
             exit 1
           fi
 
@@ -142,7 +142,7 @@ jobs:
           STAGING_ROLLOUT_ROLE_ARN: ${{ vars.STAGING_ROLLOUT_ROLE_ARN }}
         run: |
           if [ -z "$STAGING_ROLLOUT_ROLE_ARN" ]; then
-            echo "::error title=Missing variable::STAGING_ROLLOUT_ROLE_ARN is not set. Set it to this app's role from metacensus/terraform's aws/ staging_rollout output: gh variable set STAGING_ROLLOUT_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
+            echo "::error title=Missing variable::STAGING_ROLLOUT_ROLE_ARN is not set. Set it to this app's role from the infrastructure's staging_rollout output: gh variable set STAGING_ROLLOUT_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
             exit 1
           fi
 
