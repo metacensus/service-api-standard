@@ -15,6 +15,7 @@ import (
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server"
+	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
 	"google.golang.org/protobuf/proto"
@@ -227,7 +228,7 @@ func unavailable(msg string) *server.Error {
 // mapErr turns a store error into the contract's response, as go/service's
 // does.
 func mapErr(err error) *server.Error {
-	e := func(status int, code, msg string) *server.Error {
+	e := func(status int, code routes.Code, msg string) *server.Error {
 		return &server.Error{Status: status, Code: code, Message: msg, Err: err}
 	}
 	switch store.KindOf(err) {

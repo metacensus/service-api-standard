@@ -109,7 +109,7 @@ func as(t *testing.T, caller string) context.Context {
 func code(err error) string {
 	var e *server.Error
 	if errors.As(err, &e) {
-		return e.Code
+		return string(e.Code)
 	}
 	if err != nil {
 		return "untyped: " + err.Error()
@@ -129,7 +129,7 @@ func TestMapErr(t *testing.T) {
 		{errors.New("boom"), http.StatusInternalServerError, "internal"},
 	}
 	for _, tc := range cases {
-		if got := mapErr(tc.err); got.Status != tc.status || got.Code != tc.code {
+		if got := mapErr(tc.err); got.Status != tc.status || string(got.Code) != tc.code {
 			t.Errorf("mapErr(%v) = %d %s, want %d %s", tc.err, got.Status, got.Code, tc.status, tc.code)
 		}
 	}
