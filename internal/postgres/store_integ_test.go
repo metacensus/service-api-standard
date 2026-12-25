@@ -200,7 +200,8 @@ func TestReviews_Conformance(t *testing.T) {
 
 func TestAnalyses_Conformance(t *testing.T) {
 	storetest.RunAnalyses(t, storetest.AnalysesHarness{
-		Open: func(t *testing.T) store.Analyses { return postgres.NewAnalyses(pgtest.Shared(t)) },
+		Open:       func(t *testing.T) store.Analyses { return postgres.NewAnalyses(pgtest.Shared(t)) },
+		Concurrent: true,
 	})
 }
 

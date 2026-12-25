@@ -288,3 +288,65 @@ func (r *Runs) write(ctx context.Context, op, topicID, runID string, record prot
 		return err
 	}))
 }
+
+// CreatePaperFilter stores a filter's first revision; the primary key answers
+// AlreadyExists for an id the topic holds.
+func (r *Runs) CreatePaperFilter(ctx context.Context, record *v1.PaperFilter) error {
+	const op = "CreatePaperFilter"
+	if _, err := store.ParseID(store.PaperFilterID, record.GetId()); err != nil {
+		return err
+	}
+	if record.GetRevision() != 1 {
+		return store.InvalidContent
+	}
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	_, err = r.pool.Exec(ctx, `INSERT INTO paper_filter_revisions (topic_id, id, revision, record) VALUES ($1, $2, 1, $3)`,
+		record.GetTopicId(), record.GetId(), doc)
+	return fail(op, err)
+}
+
+// UpdatePaperFilter checks the revision and stores the next one in one
+// transaction that holds the filter's first row, so saves of one filter take
+// turns.
+func (r *Runs) UpdatePaperFilter(ctx context.Context, record *v1.PaperFilter) error {
+	const op = "UpdatePaperFilter"
+	doc, err := contract.Marshal(record)
+	if err != nil {
+		return fail(op, err)
+	}
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		var first int64
+		if err := tx.QueryRow(ctx, `SELECT revision FROM paper_filter_revisions WHERE topic_id = $1 AND id = $2 AND revision = 1 FOR UPDATE`,
+			record.GetTopicId(), record.GetId()).Scan(&first); err != nil {
+			return err
+		}
+		var latest int64
+		if err := tx.QueryRow(ctx, `SELECT max(revision) FROM paper_filter_revisions WHERE topic_id = $1 AND id = $2`,
+			record.GetTopicId(), record.GetId()).Scan(&latest); err != nil {
+			return err
+		}
+		if int64(record.GetRevision()) != latest+1 {
+			return store.StaleRevision
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO paper_filter_revisions (topic_id, id, revision, record) VALUES ($1, $2, $3, $4)`,
+			record.GetTopicId(), record.GetId(), int64(record.GetRevision()), doc)
+		return err
+	}))
+}
+
+func (r *Runs) GetPaperFilter(ctx context.Context, topicID, paperFilterID string, revision uint32) (*v1.PaperFilter, error) {
+	return one(ctx, r.pool, "GetPaperFilter", &v1.PaperFilter{}, `SELECT record FROM paper_filter_revisions
+		WHERE topic_id = $1 AND id = $2 AND ($3::bigint = 0 OR revision = $3::bigint) ORDER BY revision DESC LIMIT 1`,
+		topicID, paperFilterID, int64(revision))
+}
+
+func (r *Runs) ListPaperFilters(ctx context.Context, topicID string) ([]*v1.PaperFilter, error) {
+	return many(ctx, r.pool, "ListPaperFilters", func() *v1.PaperFilter { return &v1.PaperFilter{} },
+		`SELECT l.record FROM paper_filter_revisions f
+		JOIN paper_filter_revisions l ON l.topic_id = f.topic_id AND l.id = f.id
+			AND l.revision = (SELECT max(revision) FROM paper_filter_revisions m WHERE m.topic_id = f.topic_id AND m.id = f.id)
+		WHERE f.topic_id = $1 AND f.revision = 1 ORDER BY f.seq`, topicID)
+}

@@ -73,7 +73,7 @@ func LogFault(logger *slog.Logger) func(route string, err error) {
 		code := "internal"
 		var e *apiserver.Error
 		if errors.As(err, &e) && e != nil {
-			code = e.Code
+			code = string(e.Code)
 			if e.Status >= 100 && e.Status <= 599 {
 				status = e.Status
 			}
