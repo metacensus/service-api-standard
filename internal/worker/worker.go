@@ -2,7 +2,7 @@
 // agent, bound to specs' sessions and to the Analyses the service starts, and
 // the run chat agent, bound to every run's conversations. Each is its pod's
 // projected Kubernetes service-account token, bound to the API's audience and
-// checked with a TokenReview, as metacensus/library-api#280's Part B settles
+// checked with a TokenReview, as https://github.com/metacensus/library-api/issues/280's Part B settles
 // it. A verified worker carries its identity on the request context, never in
 // a string the caller sends, and reaches only what its Binding names; every
 // other analysis, run or run chat route, and every other record, refuses it

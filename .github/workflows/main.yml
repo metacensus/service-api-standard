@@ -30,7 +30,8 @@ jobs:
   publish:
     name: Publish main to ECR
     needs: build
-    runs-on: ubuntu-latest
+    # Native arm64, the nodes' platform: no emulation.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     outputs:
       current: ${{ steps.head.outputs.current }}
@@ -45,7 +46,7 @@ jobs:
           MAIN_IMAGE_ROLE_ARN: ${{ vars.MAIN_IMAGE_ROLE_ARN }}
         run: |
           if [ -z "$MAIN_IMAGE_ROLE_ARN" ]; then
-            echo "::error title=Missing variable::MAIN_IMAGE_ROLE_ARN is not set. Set it to this app's push role from metacensus/terraform's aws/ main_images output: gh variable set MAIN_IMAGE_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
+            echo "::error title=Missing variable::MAIN_IMAGE_ROLE_ARN is not set. Set it to this app's push role from the infrastructure's main_images output: gh variable set MAIN_IMAGE_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
             exit 1
           fi
 
@@ -67,7 +68,6 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # sha- tags are immutable and every build has a new digest, so a re-run for
@@ -142,7 +142,7 @@ jobs:
           STAGING_ROLLOUT_ROLE_ARN: ${{ vars.STAGING_ROLLOUT_ROLE_ARN }}
         run: |
           if [ -z "$STAGING_ROLLOUT_ROLE_ARN" ]; then
-            echo "::error title=Missing variable::STAGING_ROLLOUT_ROLE_ARN is not set. Set it to this app's role from metacensus/terraform's aws/ staging_rollout output: gh variable set STAGING_ROLLOUT_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
+            echo "::error title=Missing variable::STAGING_ROLLOUT_ROLE_ARN is not set. Set it to this app's role from the infrastructure's staging_rollout output: gh variable set STAGING_ROLLOUT_ROLE_ARN --repo metacensus/service-api-standard --body <arn>"
             exit 1
           fi
 
