@@ -5,3 +5,11 @@ version = "1.0.0"
 ecosystem = "Go"
 license.override = ["Apache-2.0"]
 reason = "Code is Apache-2.0; CC-BY-SA-4.0 covers its docs only."
+
+# v0.1.0 predates the module's license; its copyright holder added the MIT LICENSE in upstream commit 835bd8d (https://github.com/nexus-rpc/nexus-proto-annotations/blob/main/LICENSE).
+[[PackageOverrides]]
+name = "github.com/nexus-rpc/nexus-proto-annotations"
+version = "0.1.0"
+ecosystem = "Go"
+license.override = ["MIT"]
+reason = "MIT, per upstream commit 835bd8d."
