@@ -4,7 +4,8 @@ on:
   pull_request:
     branches: [main]
     # labeled and unlabeled re-run the reseed gate when a person records the reseed.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # ready_for_review starts the build a draft skipped.
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -14,7 +15,9 @@ permissions:
   contents: read
 
 jobs:
+  # A draft is not built: a breaking library-api bump waits as a draft until staging is reseeded.
   build:
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/build.yml
 
   # A library-api bump with a Breaking-Change trailer fails until staging is reseeded (never migrated) and the PR is labelled staging-reseeded.
@@ -70,5 +73,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A draft's build is skipped, so it fails here, as unbuilt, until the PR is ready for review.
+      - if: github.event.pull_request.draft
+        run: |
+          echo "::error::Draft pull request: the build is skipped. Mark it ready for review to build it."
+          exit 1
       - if: needs.build.result != 'success' || (needs.reseed-gate.result != 'success' && needs.reseed-gate.result != 'skipped')
         run: exit 1
