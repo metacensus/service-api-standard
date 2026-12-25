@@ -19,7 +19,7 @@ export GOWORK := off
 # Tools run at a pinned version rather than whatever is installed: a linter
 # built with an older Go refuses a newer module, and CI must agree with a laptop.
 GOLANGCI_VERSION := v2.14.0
-GOLANGCI_BIN     := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_VERSION)/golangci-lint
+GOLANGCI_BIN     := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_VERSION)-$(GOTOOLCHAIN_PIN)/golangci-lint
 
 help:
 	@awk -F' — ' '/^## /{ sub(/^## /, ""); printf "  make %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)

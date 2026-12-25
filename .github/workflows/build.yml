@@ -25,7 +25,7 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/golangci-lint
             bin
-          key: go-lint-${{ runner.os }}-${{ hashFiles('go.sum', 'Makefile') }}
+          key: go-lint-${{ runner.os }}-${{ hashFiles('go.sum', 'go.mod', 'Makefile') }}-${{ github.sha }}
           restore-keys: go-lint-${{ runner.os }}-
       - run: make lint
 
@@ -45,7 +45,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-test-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: go-test-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-test-${{ runner.os }}-
       - run: make test-race
 
@@ -65,7 +65,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-adapter-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: go-adapter-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-adapter-${{ runner.os }}-
       - run: make test-adapter
 
@@ -85,7 +85,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-artifact-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          key: go-artifact-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: go-artifact-${{ runner.os }}-
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the image (amd64)
@@ -96,5 +96,5 @@ jobs:
           tags: metacensus/service-api-standard:ci
           platforms: linux/amd64
           cache-from: type=gha,scope=image
-          cache-to: type=gha,scope=image,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=image,mode=max' || '' }}
       - run: make test-artifact SERVICE_IMAGE=metacensus/service-api-standard:ci
