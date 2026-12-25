@@ -11,7 +11,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jackc/puddle/v2 v2.2.4
 	github.com/klauspost/compress v1.21.0
-	github.com/metacensus/library-api v0.70.1-0.20261225025923-0af3ddf581d3
+	github.com/metacensus/library-api v0.71.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
 	go.temporal.io/api v1.64.6

@@ -87,6 +87,36 @@ func (r *Reviews) ListQuestions(ctx context.Context, topicID string) ([]*v1.Ques
 	return out, err
 }
 
+// SetQuestionPaperFilter moves the question onto revision in one step under
+// its lock; a submitted grade refuses it and nothing is stored.
+func (r *Reviews) SetQuestionPaperFilter(ctx context.Context, topicID, questionID string, revision *v1.PaperFilterRevision, paperIDs []string) error {
+	const op = "SetQuestionPaperFilter"
+	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+		if err := lock(ctx, tx, topicID, questionID); err != nil {
+			return err
+		}
+		var submitted bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM grades WHERE question_id = $1 AND submitted)`, questionID).Scan(&submitted); err != nil {
+			return err
+		}
+		if submitted {
+			return store.Submitted
+		}
+		q, err := one(ctx, tx, op, &v1.Question{}, `SELECT record FROM questions WHERE id = $1`, questionID)
+		if err != nil {
+			return err
+		}
+		q.PaperFilter = proto.Clone(revision).(*v1.PaperFilterRevision)
+		q.PaperIds = append([]string(nil), paperIDs...)
+		doc, err := contract.Marshal(q)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE questions SET record = $2 WHERE id = $1`, questionID, doc)
+		return err
+	}))
+}
+
 func (r *Reviews) SetHold(ctx context.Context, record *v1.Hold) error {
 	const op = "SetHold"
 	stored := proto.Clone(record).(*v1.Hold)
@@ -148,8 +178,10 @@ func (r *Reviews) ListAnswers(ctx context.Context, topicID, questionID, callerID
 			return err
 		}
 		out, err = many(ctx, tx, op, func() *v1.Answer { return &v1.Answer{} },
-			`SELECT record FROM answers WHERE question_id = $1 AND (NOT $2 OR user_id = $3)
-			AND ($4 = '' OR paper_id = $4) AND ($5 = '' OR user_id = $5) ORDER BY seq`, questionID, own, callerID, paperID, userID)
+			`SELECT a.record FROM answers a JOIN questions q ON q.id = a.question_id
+			WHERE a.question_id = $1 AND (NOT $2 OR a.user_id = $3)
+			AND (a.paper_id = '' OR a.paper_id IN (SELECT jsonb_array_elements_text(COALESCE(q.record->'paperIds', '[]'))))
+			AND ($4 = '' OR a.paper_id = $4) AND ($5 = '' OR a.user_id = $5) ORDER BY a.seq`, questionID, own, callerID, paperID, userID)
 		return err
 	})
 	return out, err
