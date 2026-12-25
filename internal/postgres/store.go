@@ -45,8 +45,8 @@ func New(pool *pgxpool.Pool, policy signing.Policy, opts ...Option) *Store {
 	return s
 }
 
-func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey, passwordHash string) error {
-	const op = "EnrollUser"
+func (s *Store) CreateUser(ctx context.Context, record *v1.UserSigned, publicKey string) error {
+	const op = "CreateUser"
 	if _, err := store.ParseID(store.UserID, record.GetId()); err != nil {
 		return err
 	}
@@ -64,8 +64,8 @@ func (s *Store) EnrollUser(ctx context.Context, record *v1.UserSigned, publicKey
 	}
 	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO users (id, email, password_hash, record) VALUES ($1, $2, $3, $4)`,
-			record.GetId(), record.GetContent().GetEmail(), passwordHash, doc); err != nil {
+			`INSERT INTO users (id, email, record) VALUES ($1, $2, $3)`,
+			record.GetId(), record.GetContent().GetEmail(), doc); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx,

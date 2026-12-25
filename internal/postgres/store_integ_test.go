@@ -245,8 +245,8 @@ func TestStore_NulInContent(t *testing.T) {
 	userID := store.NewID(store.UserID)
 	user := &v1.UserSigned{Id: userID, Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
-	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
-		t.Fatalf("EnrollUser: %v", err)
+	if err := s.CreateUser(ctx, user, me.PublicKey); err != nil {
+		t.Fatalf("CreateUser: %v", err)
 	}
 
 	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a\x00b"}}
@@ -265,8 +265,8 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 		me := signtest.New(t, storetest.RPID, storetest.Origin)
 		user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 		user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
-		if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
-			t.Fatalf("EnrollUser: %v", err)
+		if err := s.CreateUser(ctx, user, me.PublicKey); err != nil {
+			t.Fatalf("CreateUser: %v", err)
 		}
 		return user, me
 	}
@@ -298,8 +298,8 @@ func TestStore_RemovedUserKeySignsNothing(t *testing.T) {
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
-	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
-		t.Fatalf("EnrollUser: %v", err)
+	if err := s.CreateUser(ctx, user, me.PublicKey); err != nil {
+		t.Fatalf("CreateUser: %v", err)
 	}
 	newTopic := func() *v1.TopicSigned {
 		topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a topic"}}
@@ -336,8 +336,8 @@ func TestStore_ReadRefusesRewrittenRecord(t *testing.T) {
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
-	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
-		t.Fatalf("EnrollUser: %v", err)
+	if err := s.CreateUser(ctx, user, me.PublicKey); err != nil {
+		t.Fatalf("CreateUser: %v", err)
 	}
 	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a topic"}}
 	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())
@@ -394,8 +394,8 @@ func TestStore_RemovedRecordsVerifyOverKeptDigest(t *testing.T) {
 	me := signtest.New(t, storetest.RPID, storetest.Origin)
 	user := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: "u@example.test"}}
 	user.Interpretation, user.UserSignature = me.Sign(user.GetContent())
-	if err := s.EnrollUser(ctx, user, me.PublicKey, "hash"); err != nil {
-		t.Fatalf("EnrollUser: %v", err)
+	if err := s.CreateUser(ctx, user, me.PublicKey); err != nil {
+		t.Fatalf("CreateUser: %v", err)
 	}
 	topic := &v1.TopicSigned{Id: store.NewID(store.TopicID), Recorded: timestamppb.Now(), Content: &v1.Topic{Name: "a topic"}}
 	topic.Interpretation, topic.UserSignature = me.Sign(topic.GetContent())

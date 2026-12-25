@@ -153,7 +153,7 @@ func TestServiceConfig(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 
@@ -243,7 +243,7 @@ func TestServiceConfig(t *testing.T) {
 		bobInterp, bobSig := other.Sign(bob)
 		var bobSession v1.Session
 		call(t, ts, "/signup", "", &v1.SignUpRequest{
-			Content: bob, Password: "correct horse battery staple", Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
+			Content: bob, Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
 		}, http.StatusOK, &bobSession)
 		var again v1.PublicationFile
 		upload(bobSession.GetToken(), "bobs copy.pdf", &again)
@@ -525,7 +525,7 @@ func TestWorkerAdmission(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
@@ -685,7 +685,7 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
 	interp, sig = me.Sign(topic)

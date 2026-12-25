@@ -167,7 +167,6 @@ func signUp(t *testing.T, api *client, me *signtest.Participant) (user *v1.User,
 	interp, sig := me.Sign(user)
 	body, err := contract.Marshal(&v1.SignUpRequest{
 		Content:        user,
-		Password:       "correct horse battery staple",
 		Interpretation: interp,
 		PublicKey:      me.PublicKey,
 		UserSignature:  sig,

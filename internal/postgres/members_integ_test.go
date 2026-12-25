@@ -25,8 +25,8 @@ func enroll(t *testing.T, s *postgres.Store, email string) person {
 	p := signtest.New(t, storetest.RPID, storetest.Origin)
 	u := &v1.UserSigned{Id: store.NewID(store.UserID), Recorded: timestamppb.Now(), Content: &v1.User{Email: email}}
 	u.Interpretation, u.UserSignature = p.Sign(u.GetContent())
-	if err := s.EnrollUser(context.Background(), u, p.PublicKey, "hash"); err != nil {
-		t.Fatalf("EnrollUser: %v", err)
+	if err := s.CreateUser(context.Background(), u, p.PublicKey); err != nil {
+		t.Fatalf("CreateUser: %v", err)
 	}
 	return person{Participant: p, id: u.GetId()}
 }
