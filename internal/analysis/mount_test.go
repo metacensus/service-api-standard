@@ -95,7 +95,11 @@ func TestMount_LogsTheErrorBehindEach5xx(t *testing.T) {
 			if got["route"] != tt.wantRoute || got["status"] != float64(tt.wantStatus) || got["code"] != tt.wantCode {
 				t.Errorf("line = %v, want %s, status %d, code %s", got, tt.wantRoute, tt.wantStatus, tt.wantCode)
 			}
-			if line, _ := json.Marshal(got); strings.Contains(string(line), marker) {
+			line, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(line), marker) {
 				t.Errorf("line carries the request body: %s", line)
 			}
 		})

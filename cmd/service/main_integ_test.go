@@ -155,7 +155,7 @@ func TestServiceConfig(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 
@@ -243,7 +243,10 @@ func TestServiceConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetObject at the hash's key: %v", err)
 		}
-		held, _ := io.ReadAll(obj.Body)
+		held, err := io.ReadAll(obj.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		_ = obj.Body.Close()
 		if !bytes.Equal(held, pdf) {
 			t.Errorf("object = %q, want the PDF", held)
@@ -254,7 +257,7 @@ func TestServiceConfig(t *testing.T) {
 		bobInterp, bobSig := other.Sign(bob)
 		var bobSession v1.Session
 		call(t, ts, "/signup", "", &v1.SignUpRequest{
-			Content: bob, Password: "correct horse battery staple", Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
+			Content: bob, Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
 		}, http.StatusOK, &bobSession)
 		var again v1.PublicationFile
 		upload(bobSession.GetToken(), "bobs copy.pdf", &again)
@@ -272,7 +275,10 @@ func TestServiceConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		got, _ := io.ReadAll(resp.Body)
+		got, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) || resp.Header.Get("Content-Type") != "application/pdf" {
 			t.Errorf("GET file = %d %q (%s), want the PDF back", resp.StatusCode, got, resp.Header.Get("Content-Type"))
 		}
@@ -368,7 +374,10 @@ func TestServiceConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		got, _ := io.ReadAll(resp.Body)
+		got, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(got), "invalid_content") || !strings.Contains(string(got), "run_id") {
 			t.Errorf("status %d, body %s, want 422 invalid_content naming run_id", resp.StatusCode, got)
 		}
@@ -451,7 +460,7 @@ const (
 // projected is a worker's projected token for audience, unsigned: a reviewer
 // stands in for the signature's check.
 func projected(identity, audience string) string {
-	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": identity, "exp": time.Now().Add(time.Hour).Unix()})
+	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": identity, "exp": time.Now().Add(time.Hour).Unix()}) //nolint:errcheck // a map of strings and numbers always marshals
 	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
 }
 
@@ -503,7 +512,7 @@ func TestWorkerAdmission(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
@@ -663,7 +672,7 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Password: "correct horse battery staple", Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
 	}, http.StatusOK, &session)
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
 	interp, sig = me.Sign(topic)

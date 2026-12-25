@@ -68,11 +68,13 @@ func start(t *testing.T, ctx context.Context, req testcontainers.ContainerReques
 		t.Cleanup(func() {
 			if t.Failed() {
 				if logs, err := container.Logs(context.Background()); err == nil {
-					body, _ := io.ReadAll(logs)
+					body, _ := io.ReadAll(logs) //nolint:errcheck // the logs are a best-effort diagnostic
 					t.Logf("container logs (%s):\n%s", req.Image, body)
 				}
 			}
-			_ = container.Terminate(context.Background())
+			if err := container.Terminate(context.Background()); err != nil {
+				t.Logf("terminate container: %v", err)
+			}
 		})
 	}
 	if err != nil {
@@ -87,7 +89,11 @@ func newNetwork(t *testing.T, ctx context.Context) string {
 	if err != nil {
 		t.Fatalf("create network: %v", err)
 	}
-	t.Cleanup(func() { _ = net.Remove(context.Background()) })
+	t.Cleanup(func() {
+		if err := net.Remove(context.Background()); err != nil {
+			t.Logf("remove network: %v", err)
+		}
+	})
 	return net.Name
 }
 
@@ -167,7 +173,6 @@ func signUp(t *testing.T, api *client, me *signtest.Participant) (user *v1.User,
 	interp, sig := me.Sign(user)
 	body, err := contract.Marshal(&v1.SignUpRequest{
 		Content:        user,
-		Password:       "correct horse battery staple",
 		Interpretation: interp,
 		PublicKey:      me.PublicKey,
 		UserSignature:  sig,
