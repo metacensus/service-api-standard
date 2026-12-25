@@ -1,0 +1,15 @@
+# The module's code is under Apache-2.0 (LICENSE); only its documentation is under CC-BY-SA-4.0 (LICENSE.docs), so the code license is the one that reaches this program.
+[[PackageOverrides]]
+name = "github.com/opencontainers/go-digest"
+version = "1.0.0"
+ecosystem = "Go"
+license.override = ["Apache-2.0"]
+reason = "Code is Apache-2.0; CC-BY-SA-4.0 covers its docs only."
+
+# v0.1.0 predates the module's license; its copyright holder added the MIT LICENSE in upstream commit 835bd8d (https://github.com/nexus-rpc/nexus-proto-annotations/blob/835bd8d49cb45c8efa22614164b90335f7e56918/LICENSE).
+[[PackageOverrides]]
+name = "github.com/nexus-rpc/nexus-proto-annotations"
+version = "0.1.0"
+ecosystem = "Go"
+license.override = ["MIT"]
+reason = "MIT, per upstream commit 835bd8d."
