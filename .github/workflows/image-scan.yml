@@ -10,10 +10,13 @@ permissions: {}
 jobs:
   image-scan:
     permissions:
+      contents: read
+      issues: write
       packages: read
       id-token: write
-    uses: metacensus/skills/.github/workflows/image-scan.yml@fe2b647d729a42f877c3a79fd0164d62bd05ab69 # main
+    uses: metacensus/skills/.github/workflows/image-scan.yml@4536c44251b39327db6294ff47aa78a4c4c1a846 # main
     with:
       image: metacensus/service-api-standard:main
       aws-role-arn: ${{ vars.MAIN_IMAGE_ROLE_ARN }}
       aws-region: us-east-2
+      report-issue: true

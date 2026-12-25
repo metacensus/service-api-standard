@@ -9,13 +9,26 @@ permissions:
   contents: read
 
 jobs:
+  # The tagged commit's main run already ran the build; this repeats it only when main has no push run there.
   verify:
+    name: Verify main
+    permissions:
+      actions: read
+      contents: read
+    uses: metacensus/skills/.github/workflows/verify-main-ci.yml@4536c44251b39327db6294ff47aa78a4c4c1a846 # main
+    with:
+      workflow: main.yml
+
+  gate:
     name: Verify
+    needs: verify
+    if: needs.verify.outputs.found == 'false'
     uses: ./.github/workflows/build.yml
 
   publish-image:
     name: Publish the image
-    needs: verify
+    needs: [verify, gate]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
