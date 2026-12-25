@@ -145,6 +145,8 @@ func TestServiceConfig(t *testing.T) {
 	}
 	pool := pgtest.Fresh(t)
 	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
+	client, bucket := s3test.Bucket(t)
+	filesBucket(&cfg, pool, &config.Config{FilesBucket: bucket}, client)
 	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
@@ -208,7 +210,7 @@ func TestServiceConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("success - a PDF uploaded to a version reads back, with its name and uploader kept on a repeat", func(t *testing.T) {
+	t.Run("success - a PDF uploaded to a version is held at its hash's key and reads back, with its name and uploader kept on a repeat", func(t *testing.T) {
 		var pub v1.Publication
 		call(t, ts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
 		var version v1.PublicationVersion
@@ -236,6 +238,18 @@ func TestServiceConfig(t *testing.T) {
 		}
 		if err := store.CheckFileSeal(&file); err != nil {
 			t.Errorf("CheckFileSeal = %v, want the seal to commit to the file", err)
+		}
+		obj, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("publication-file/sha256/" + sha)})
+		if err != nil {
+			t.Fatalf("GetObject at the hash's key: %v", err)
+		}
+		held, err := io.ReadAll(obj.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = obj.Body.Close()
+		if !bytes.Equal(held, pdf) {
+			t.Errorf("object = %q, want the PDF", held)
 		}
 
 		other := signtest.New(t, rpID, origin)
@@ -270,60 +284,21 @@ func TestServiceConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("success - with a files bucket, a PDF uploaded is held at its hash's key, not in Postgres, and read back", func(t *testing.T) {
-		client, bucket := s3test.Bucket(t)
-		bucketed := cfg
-		filesBucket(&bucketed, pool, &config.Config{FilesBucket: bucket}, client)
-		bts := httptest.NewServer(server.New(0, api(bucketed, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
-		t.Cleanup(bts.Close)
+	t.Run("error - without a files bucket, the file routes answer 503", func(t *testing.T) {
+		unbucketed := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
+		if unbucketed.Bytes != nil {
+			t.Fatalf("serviceConfig(...).Bytes = %v, want nil", unbucketed.Bytes)
+		}
+		nts := httptest.NewServer(server.New(0, api(unbucketed, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+		t.Cleanup(nts.Close)
 		var pub v1.Publication
-		call(t, bts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
+		call(t, nts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
 		var version v1.PublicationVersion
-		call(t, bts, "/publication/"+pub.GetId()+"/version", token,
+		call(t, nts, "/publication/"+pub.GetId()+"/version", token,
 			&v1.PublicationVersionCreateRequest{PublicationId: pub.GetId(), Stage: v1.PublicationVersion_VersionOfRecord}, http.StatusOK, &version)
-
-		pdf := []byte("%PDF-1.7\n% held in the bucket\n%%EOF\n")
-		sum := sha256.Sum256(pdf)
-		sha := hex.EncodeToString(sum[:])
-		var file v1.PublicationFile
-		call(t, bts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
-			PublicationVersionId: version.GetId(), Name: wrapperspb.String("version of record.pdf"), Bytes: pdf,
-		}, http.StatusOK, &file)
-
-		obj, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("publication-file/sha256/" + sha)})
-		if err != nil {
-			t.Fatalf("GetObject at the hash's key: %v", err)
-		}
-		held, err := io.ReadAll(obj.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = obj.Body.Close()
-		if !bytes.Equal(held, pdf) {
-			t.Errorf("object = %q, want the PDF", held)
-		}
-		var rows int
-		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM publication_bytes WHERE sha256 = $1`, sha).Scan(&rows); err != nil || rows != 0 {
-			t.Errorf("publication_bytes rows for the PDF = %d (err %v), want none", rows, err)
-		}
-
-		req, err := http.NewRequest(http.MethodGet, bts.URL+routes.Prefix+"/publication/"+pub.GetId()+"/file/"+file.GetId(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := bts.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		got, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) {
-			t.Errorf("GET file = %d %q, want the PDF back from the bucket", resp.StatusCode, got)
-		}
+		call(t, nts, "/publication-version/"+version.GetId()+"/file", token, &v1.PublicationFileCreateRequest{
+			PublicationVersionId: version.GetId(), Name: wrapperspb.String("a.pdf"), Bytes: []byte("%PDF-1.7\n%%EOF\n"),
+		}, http.StatusServiceUnavailable, nil)
 	})
 
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
