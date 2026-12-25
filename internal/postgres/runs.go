@@ -289,8 +289,8 @@ func (r *Runs) write(ctx context.Context, op, topicID, runID string, record prot
 	}))
 }
 
-// CreatePaperFilter stores a filter's first revision; the unique index on a
-// filter's id across topics answers AlreadyExists.
+// CreatePaperFilter stores a filter's first revision; the primary key answers
+// AlreadyExists for an id the topic holds.
 func (r *Runs) CreatePaperFilter(ctx context.Context, record *v1.PaperFilter) error {
 	const op = "CreatePaperFilter"
 	if _, err := store.ParseID(store.PaperFilterID, record.GetId()); err != nil {

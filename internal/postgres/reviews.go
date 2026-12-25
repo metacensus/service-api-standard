@@ -89,9 +89,10 @@ func (r *Reviews) ListQuestions(ctx context.Context, topicID string) ([]*v1.Ques
 
 // SetQuestionPaperFilter moves the question onto revision in one step under
 // its lock; a submitted grade refuses it and nothing is stored.
-func (r *Reviews) SetQuestionPaperFilter(ctx context.Context, topicID, questionID string, revision *v1.PaperFilterRevision, paperIDs []string) error {
+func (r *Reviews) SetQuestionPaperFilter(ctx context.Context, topicID, questionID string, revision *v1.PaperFilterRevision, paperIDs []string) (*v1.Question, error) {
 	const op = "SetQuestionPaperFilter"
-	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
+	var out *v1.Question
+	err := pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
 		if err := lock(ctx, tx, topicID, questionID); err != nil {
 			return err
 		}
@@ -112,9 +113,20 @@ func (r *Reviews) SetQuestionPaperFilter(ctx context.Context, topicID, questionI
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE questions SET record = $2 WHERE id = $1`, questionID, doc)
-		return err
-	}))
+		if _, err = tx.Exec(ctx, `UPDATE questions SET record = $2 WHERE id = $1`, questionID, doc); err != nil {
+			return err
+		}
+		moved, err := questionsOf(ctx, tx, op, topicID, questionID)
+		if err != nil {
+			return err
+		}
+		out = moved[0]
+		return nil
+	})
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	return out, nil
 }
 
 func (r *Reviews) SetHold(ctx context.Context, record *v1.Hold) error {
@@ -187,18 +199,21 @@ func (r *Reviews) ListAnswers(ctx context.Context, topicID, questionID, callerID
 	return out, err
 }
 
+// SetGrade stamps record's paper_filter with the question's as read under its
+// lock, so no move lands between the two.
 func (r *Reviews) SetGrade(ctx context.Context, record *v1.Grade) error {
 	const op = "SetGrade"
-	doc, err := contract.Marshal(record)
-	if err != nil {
-		return fail(op, err)
-	}
 	return fail(op, pgx.BeginTxFunc(ctx, r.pool, writeTx, func(tx pgx.Tx) error {
 		q, m, err := writable(ctx, tx, record.GetTopicId(), record.GetQuestionId(), record.GetUserId())
 		if err != nil {
 			return err
 		}
 		if err := validateGrade(m, record); err != nil {
+			return err
+		}
+		record.PaperFilter = proto.Clone(q.GetPaperFilter()).(*v1.PaperFilterRevision)
+		doc, err := contract.Marshal(record)
+		if err != nil {
 			return err
 		}
 		if record.GetSubmitted() != nil {
