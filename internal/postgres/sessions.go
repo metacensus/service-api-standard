@@ -13,7 +13,7 @@ import (
 	"github.com/metacensus/library-api/go/auth"
 )
 
-// Sessions is auth.Sessions over Postgres. Only the SHA-256 of each token is
+// Sessions is auth.AccountSessions over Postgres. Only the SHA-256 of each token is
 // stored, so a database or backup leak yields no bearer token. Every expiry is
 // compared against the injected clock, never the database's.
 type Sessions struct {
@@ -23,7 +23,7 @@ type Sessions struct {
 	refreshTTL time.Duration
 }
 
-var _ auth.Sessions = (*Sessions)(nil)
+var _ auth.AccountSessions = (*Sessions)(nil)
 
 // SessionsConfig tunes Sessions; each zero field takes auth.MemoryConfig's default.
 type SessionsConfig struct {
@@ -93,7 +93,8 @@ func (s *Sessions) Resolve(ctx context.Context, access string) (string, error) {
 
 // Refresh deletes the refresh token and mints its successor in one
 // transaction, so a token rotates at most once; an expired one is consumed and
-// refused.
+// refused. It takes the caller's lock before the delete, so a RevokeCaller
+// either waits for the successor and drops it, or drops the token first.
 func (s *Sessions) Refresh(ctx context.Context, refresh string) (string, auth.Tokens, error) {
 	const op = "Refresh"
 	var caller string
@@ -102,8 +103,14 @@ func (s *Sessions) Refresh(ctx context.Context, refresh string) (string, auth.To
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var session string
 		var expires time.Time
-		err := tx.QueryRow(ctx, `DELETE FROM session_tokens WHERE hash = $1 AND kind = 'refresh' RETURNING caller_id, session_id, expires_at`, digest(refresh)).
-			Scan(&caller, &session, &expires)
+		err := tx.QueryRow(ctx, `SELECT caller_id FROM session_tokens WHERE hash = $1 AND kind = 'refresh'`, digest(refresh)).Scan(&caller)
+		if err == nil {
+			err = lockCaller(ctx, tx, caller)
+		}
+		if err == nil {
+			err = tx.QueryRow(ctx, `DELETE FROM session_tokens WHERE hash = $1 AND kind = 'refresh' RETURNING session_id, expires_at`, digest(refresh)).
+				Scan(&session, &expires)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			refused = errors.New("auth: refresh token not found")
 			return nil
@@ -133,6 +140,31 @@ func (s *Sessions) Revoke(ctx context.Context, refresh string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM session_tokens WHERE session_id IN
 		(SELECT session_id FROM session_tokens WHERE hash = $1 AND kind = 'refresh')`, digest(refresh))
 	return fail("Revoke", err)
+}
+
+// RevokeCaller drops every token of callerID, access and refresh, of every
+// lineage. It holds the caller's lock, as Refresh does before it mints, and
+// deletes in a statement after taking it, so the delete sees every pair a
+// Refresh minted first, and a Refresh after it finds its token gone.
+func (s *Sessions) RevokeCaller(ctx context.Context, callerID string) error {
+	return fail("RevokeCaller", pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockCaller(ctx, tx, callerID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM session_tokens WHERE caller_id = $1`, callerID)
+		return err
+	}))
+}
+
+// callerLocks is the advisory-lock class of a caller's sessions. A
+// two-key lock never shares a key with Migrate's one-key lock.
+const callerLocks = 1
+
+// lockCaller holds callerID's lock until tx ends, serializing a Refresh with a
+// RevokeCaller of its caller.
+func lockCaller(ctx context.Context, tx pgx.Tx, callerID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, callerLocks, callerID)
+	return err
 }
 
 // mint stores one access and refresh pair on a lineage. Times are cut to the

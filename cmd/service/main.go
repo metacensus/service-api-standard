@@ -242,7 +242,7 @@ func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agen
 	}
 	if len(bindings) > 0 {
 		admit = (&worker.Admission{Bindings: bindings, Users: svc.Sessions, OnError: server.LogFault(logger)}).Middleware
-		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
+		svc.Sessions = worker.WithWorker(svc.Sessions)
 		svc.Store = worker.Members{Store: svc.Store}
 	}
 	svc.Worker = identity
