@@ -1,4 +1,4 @@
-.PHONY: shared build run test test-race test-adapter test-artifact test-integration \
+.PHONY: shared build run test test-race test-adapter test-artifact test-integration api-check \
         fmt fmt-check vet tidy-check golangci lint check docker-build release-guard
 
 .DEFAULT_GOAL := help
@@ -67,6 +67,17 @@ test-artifact:
 
 ## test-integration — the adapter suite, then the artifact suite
 test-integration: test-adapter test-artifact
+
+## api-check — what a library-api change can break here: build, unit tests, every storetest harness (needs Docker)
+#
+# Pull requests run it against library-api's main, with this module's library-api
+# requirement replaced by it. Nothing that reflects only this service's own state
+# (lint, format, vuln scan, images, artifact suite) runs.
+api-check:
+	go build ./...
+	go test -count=1 ./...
+	@# -p 1: no two test binaries race to start testcontainers' Ryuk reaper
+	go test -tags=integration -count=1 -p 1 -timeout 15m -run '_Conformance$$' ./internal/postgres/ ./internal/objectstore/
 
 ## fmt — rewrite with gofmt
 fmt:
