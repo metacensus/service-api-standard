@@ -17,8 +17,8 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | `MIGRATION_DATABASE_URL` | — | Optional. A Postgres connection string, with its password, for the role that owns the schema. Set, the migrations run over it at boot on a pool that closes before the service serves over `DATABASE_URL`, whose role then needs no DDL rights; unset, they run over `DATABASE_URL`. |
 | `VALKEY_SENTINELS` | — | Required. Comma-separated `host:port` of the Sentinels watching the Valkey that holds sessions, login challenges, rate counts and provider pacing. While Valkey cannot answer, a request behind a session and a login answer 503, and a request needing no session is served. |
 | `VALKEY_MASTER_SET` | — | Required. The name the Sentinels know Valkey's primary by. |
-| `VALKEY_USER`, `VALKEY_PASSWORD` | — | The user Valkey's primary authenticates; the password is a secret. Both unset sends no `AUTH`. |
-| `VALKEY_SENTINEL_USER`, `VALKEY_SENTINEL_PASSWORD` | — | The user the Sentinels authenticate; the password is a secret. |
+| `VALKEY_USER`, `VALKEY_PASSWORD` | — | The user Valkey's primary authenticates, set together or not at all; the password is a secret, read as is. Both unset sends no `AUTH`. |
+| `VALKEY_SENTINEL_USER`, `VALKEY_SENTINEL_PASSWORD` | — | The user the Sentinels authenticate; the password is a secret, read as is. An unset user authenticates as the Sentinels' default user. |
 | `VALKEY_CA_FILE` | — | The path of the PEM certificates that sign Valkey's and the Sentinels' TLS certificates. Set, every connection to them is TLS; unset, none is. |
 | `VALKEY_PREFIX` | `standard:` | Begins every key the service writes, so services sharing a Valkey keep apart. |
 | `API_REPLICAS` | `1` | How many replicas serve. PubMed and doi.org are paced across every replica in Valkey; while it cannot answer, each replica paces at its rate divided by this, logging `provider_pacing_fallback` with the count of calls it paced at most once a minute. |

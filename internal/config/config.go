@@ -228,9 +228,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	store := valkey.Config{
 		MasterSet:        strings.TrimSpace(getenv("VALKEY_MASTER_SET")),
 		Username:         strings.TrimSpace(getenv("VALKEY_USER")),
-		Password:         strings.TrimSpace(getenv("VALKEY_PASSWORD")),
+		Password:         getenv("VALKEY_PASSWORD"),
 		SentinelUsername: strings.TrimSpace(getenv("VALKEY_SENTINEL_USER")),
-		SentinelPassword: strings.TrimSpace(getenv("VALKEY_SENTINEL_PASSWORD")),
+		SentinelPassword: getenv("VALKEY_SENTINEL_PASSWORD"),
 		CAFile:           strings.TrimSpace(getenv("VALKEY_CA_FILE")),
 		Prefix:           strings.TrimSpace(getenv("VALKEY_PREFIX")),
 	}
@@ -245,6 +245,9 @@ func Load(getenv func(string) string) (*Config, error) {
 			}
 			store.Sentinels = append(store.Sentinels, s)
 		}
+	}
+	if (store.Username == "") != (store.Password == "") {
+		problems = append(problems, "VALKEY_USER and VALKEY_PASSWORD are set together or not at all")
 	}
 	if store.MasterSet == "" {
 		problems = append(problems, "VALKEY_MASTER_SET is required: the name the Sentinels know the primary by")

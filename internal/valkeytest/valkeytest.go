@@ -3,9 +3,9 @@
 // Package valkeytest gives integration tests a Valkey reached through a
 // Sentinel, as the service reaches its store. One primary and its Sentinel
 // start per test binary, and Client hands each test a connection to them under
-// a prefix of its own; Outage starts a pair of the test's own, which it may
-// stop. Nothing else stops a container: testcontainers' Ryuk reaper removes
-// them when the test process exits.
+// a prefix of its own; Outage starts a pair of the test's own, whose primary
+// the test may stop. testcontainers' Ryuk reaper removes every container when
+// the test process exits.
 //
 // The Sentinel shares the primary's network namespace and each listens on the
 // port this host publishes it at, so the primary's address the Sentinel names

@@ -281,7 +281,7 @@ func TestLoad_Valkey(t *testing.T) {
 			wantReplicas: 1,
 		},
 		{
-			name: "success - every setting, trimmed",
+			name: "success - every setting, trimmed but for the passwords",
 			override: map[string]string{
 				"VALKEY_SENTINELS": " sentinel-0:26379, sentinel-1:26379 ", "VALKEY_MASTER_SET": " primary ",
 				"VALKEY_USER": " api ", "VALKEY_PASSWORD": " secret ",
@@ -290,7 +290,7 @@ func TestLoad_Valkey(t *testing.T) {
 			},
 			want: valkey.Config{
 				Sentinels: []string{"sentinel-0:26379", "sentinel-1:26379"}, MasterSet: "primary",
-				Username: "api", Password: "secret", SentinelUsername: "watcher", SentinelPassword: "other",
+				Username: "api", Password: " secret ", SentinelUsername: "watcher", SentinelPassword: " other ",
 				CAFile: "/etc/valkey/ca.pem", Prefix: "api:",
 			},
 			wantReplicas: 3,
@@ -309,6 +309,16 @@ func TestLoad_Valkey(t *testing.T) {
 			name:         "error - a sentinel with no host",
 			override:     map[string]string{"VALKEY_SENTINELS": ":26379"},
 			wantProblems: []string{`VALKEY_SENTINELS entry ":26379" must be host:port`},
+		},
+		{
+			name:         "error - a user without a password",
+			override:     map[string]string{"VALKEY_USER": "api"},
+			wantProblems: []string{"VALKEY_USER and VALKEY_PASSWORD are set together or not at all"},
+		},
+		{
+			name:         "error - a password without a user",
+			override:     map[string]string{"VALKEY_PASSWORD": "secret"},
+			wantProblems: []string{"VALKEY_USER and VALKEY_PASSWORD are set together or not at all"},
 		},
 		{
 			name:         "error - no master set",

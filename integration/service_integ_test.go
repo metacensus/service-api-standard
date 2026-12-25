@@ -39,6 +39,7 @@ const (
 	valkeyHost       = "valkey"
 	sentinelHost     = "sentinel"
 	masterSet        = "primary-set"
+	valkeyUser       = "service"
 	valkeyPassword   = "store-password"
 	sentinelUser     = "sentinel"
 	sentinelPassword = "sentinel-password"
@@ -130,16 +131,17 @@ func startPostgres(t *testing.T, ctx context.Context, netName string) {
 func startValkey(t *testing.T, ctx context.Context, netName string) {
 	t.Helper()
 	start(t, ctx, testcontainers.ContainerRequest{
-		Image:          valkeyImage,
-		Cmd:            []string{"valkey-server", "--requirepass", valkeyPassword},
+		Image: valkeyImage,
+		// The primary, like the Sentinel, admits a named user alone.
+		Cmd:            []string{"valkey-server", "--user", "default", "off", "--user", valkeyUser, "on", ">" + valkeyPassword, "~*", "&*", "+@all"},
 		Networks:       []string{netName},
 		NetworkAliases: map[string][]string{netName: {valkeyHost}},
 		WaitingFor:     wait.ForLog("Ready to accept connections").WithStartupTimeout(bootTimeout),
 	})
 	conf := fmt.Sprintf("port 26379\nuser default off\nuser %s on >%s +@all\n"+
 		"sentinel resolve-hostnames yes\nsentinel announce-hostnames yes\n"+
-		"sentinel monitor %s %s 6379 1\nsentinel auth-pass %s %s\n",
-		sentinelUser, sentinelPassword, masterSet, valkeyHost, masterSet, valkeyPassword)
+		"sentinel monitor %s %s 6379 1\nsentinel auth-user %s %s\nsentinel auth-pass %s %s\n",
+		sentinelUser, sentinelPassword, masterSet, valkeyHost, masterSet, valkeyUser, masterSet, valkeyPassword)
 	start(t, ctx, testcontainers.ContainerRequest{
 		Image:          valkeyImage,
 		Cmd:            []string{"sh", "-c", "printf '" + conf + "' > /tmp/sentinel.conf && exec valkey-sentinel /tmp/sentinel.conf"},
@@ -153,21 +155,28 @@ func startValkey(t *testing.T, ctx context.Context, netName string) {
 var valkeyEnv = map[string]string{
 	"VALKEY_SENTINELS":         sentinelHost + ":26379",
 	"VALKEY_MASTER_SET":        masterSet,
+	"VALKEY_USER":              valkeyUser,
 	"VALKEY_PASSWORD":          valkeyPassword,
 	"VALKEY_SENTINEL_USER":     sentinelUser,
 	"VALKEY_SENTINEL_PASSWORD": sentinelPassword,
 }
 
-// TestRefusesToBoot: a service that serves against no database would answer
-// every request with a 5xx, so it must fail at startup instead.
+// TestRefusesToBoot: a service that serves against no database or no Valkey
+// would answer every request with a 5xx, so it must fail at startup instead.
 func TestRefusesToBoot(t *testing.T) {
 	cases := []struct {
-		name string
-		env  map[string]string
+		name     string
+		env      map[string]string
+		postgres bool   // the service boots on a network holding a Postgres
+		log      string // what the refusal names, when set
 	}{
-		{"error - no DATABASE_URL", map[string]string{}},
-		{"error - Postgres unreachable", map[string]string{
+		{name: "error - no DATABASE_URL", env: map[string]string{}},
+		{name: "error - Postgres unreachable", env: map[string]string{
 			"DATABASE_URL":    "postgres://service:service@127.0.0.1:1/service?sslmode=disable&connect_timeout=3",
+			"ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1", "VALKEY_SENTINELS": "127.0.0.1:1", "VALKEY_MASTER_SET": masterSet,
+		}},
+		{name: "error - Valkey unreachable", postgres: true, log: "valkey: connect", env: map[string]string{
+			"DATABASE_URL":    dbURL,
 			"ALLOWED_ORIGINS": origin, "TRUSTED_PROXY_HOPS": "1", "VALKEY_SENTINELS": "127.0.0.1:1", "VALKEY_MASTER_SET": masterSet,
 		}},
 	}
@@ -175,7 +184,13 @@ func TestRefusesToBoot(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			container := start(t, ctx, serviceRequest(t, tc.env, wait.ForExit().WithExitTimeout(bootTimeout)))
+			req := serviceRequest(t, tc.env, wait.ForExit().WithExitTimeout(bootTimeout))
+			if tc.postgres {
+				netName := newNetwork(t, ctx)
+				startPostgres(t, ctx, netName)
+				req.Networks = []string{netName}
+			}
+			container := start(t, ctx, req)
 
 			state, err := container.State(ctx)
 			if err != nil {
@@ -183,6 +198,16 @@ func TestRefusesToBoot(t *testing.T) {
 			}
 			if state.ExitCode == 0 {
 				t.Errorf("exit code = 0, want non-zero")
+			}
+			if tc.log != "" {
+				logs, err := container.Logs(ctx)
+				if err != nil {
+					t.Fatalf("container logs: %v", err)
+				}
+				defer logs.Close()
+				if body, _ := io.ReadAll(logs); !bytes.Contains(body, []byte(tc.log)) { //nolint:errcheck // a short read fails the check below
+					t.Errorf("logs = %s, want %q", body, tc.log)
+				}
 			}
 		})
 	}
