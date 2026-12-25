@@ -3,7 +3,11 @@
 package postgres_test
 
 import (
+	"errors"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
@@ -16,6 +20,7 @@ import (
 // chat is a spec held in a fresh store, at revision 1 in sandbox.
 type chat struct {
 	t        *testing.T
+	pool     *pgxpool.Pool
 	as       *postgres.Analyses
 	topicID  string
 	specID   string
@@ -24,7 +29,8 @@ type chat struct {
 
 func newConversation(t *testing.T, sandbox v1.AnalysisSandbox_Kind) *chat {
 	t.Helper()
-	c := &chat{t: t, as: postgres.NewAnalyses(pgtest.Shared(t)), topicID: store.NewID(store.TopicID), specID: store.NewID(store.AnalysisSpecID), revision: 1}
+	pool := pgtest.Shared(t)
+	c := &chat{t: t, pool: pool, as: postgres.NewAnalyses(pool), topicID: store.NewID(store.TopicID), specID: store.NewID(store.AnalysisSpecID), revision: 1}
 	if err := c.as.CreateAnalysisSpec(t.Context(), &v1.AnalysisSpec{Id: c.specID, TopicId: c.topicID, Revision: 1, Sandbox: sandbox}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +164,12 @@ func TestAnalyses_Conversation(t *testing.T) {
 		}
 		if got := c.list(0); len(got) != 2 {
 			t.Errorf("list = %v, want the member message and its one reply: a refusal stores nothing", got)
+		}
+		// The unique index holds a second reply that slips past the check.
+		_, err = c.pool.Exec(t.Context(), `INSERT INTO analysis_messages (spec_id, seq, record) VALUES ($1, 3, '{"inReplyTo": 1}')`, c.specID)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			t.Errorf("a second reply inserted past the check = %v, want unique_violation 23505", err)
 		}
 	})
 

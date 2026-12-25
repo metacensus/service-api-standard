@@ -3,9 +3,11 @@
 package postgres_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
 
@@ -56,8 +58,6 @@ func TestRunChats_ReplyQueuedBehindSaveIsStale(t *testing.T) {
 	}
 }
 
-// A member message holds one agent reply on the run chat, and a reply names a
-// member message of its member's conversation.
 func TestRunChats_OneReplyPerMemberMessage(t *testing.T) {
 	ctx := t.Context()
 	pool := pgtest.Fresh(t)
@@ -93,5 +93,11 @@ func TestRunChats_OneReplyPerMemberMessage(t *testing.T) {
 	got, err := chats.ListRunChatMessages(ctx, topicID, runID, userID, 0)
 	if err != nil || len(got) != 2 {
 		t.Errorf("conversation = %v, %v, want the member message and its one reply: a refusal stores nothing", got, err)
+	}
+	// The unique index holds a second reply that slips past the check.
+	_, err = pool.Exec(ctx, `INSERT INTO run_messages (run_id, user_id, seq, record) VALUES ($1, $2, 3, '{"inReplyTo": 1}')`, runID, userID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Errorf("a second reply inserted past the check = %v, want unique_violation 23505", err)
 	}
 }

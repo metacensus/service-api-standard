@@ -696,7 +696,6 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 
 	w := &runWorld{ts: ts, cfg: cfg, token: session.GetToken(), userID: self.GetId(), topicID: held.GetId(),
 		runID: store.NewID(store.RunID), paperID: store.NewID(store.PaperID), cell: &v1.AnalysisCell{RowId: "batch/1", Field: "label"}}
-	// The run is finished: the institution has sealed it with its run-wide review set.
 	ctx := t.Context()
 	run := &v1.Run{Id: w.runID, TopicId: w.topicID, Papers: []*v1.RunPaper{{PaperId: w.paperID, Outcome: v1.RunPaper_Extracted}}}
 	if err := cfg.Runs.CreateRun(ctx, run); err != nil {

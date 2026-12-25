@@ -78,8 +78,9 @@ func (a *Analyses) ReplyAnalysisChatMessage(ctx context.Context, record *v1.Anal
 }
 
 // checkReplyTo refuses a reply whose in_reply_to is no member message of the
-// conversation the from clause selects, with one arg, or that already holds the
-// agent's reply. The caller holds the conversation's lock.
+// conversation the from clause selects, or that already holds the agent's
+// reply. from is a constant SQL fragment ending in a WHERE clause over args, and
+// the caller holds the conversation's lock.
 func checkReplyTo(ctx context.Context, tx pgx.Tx, from string, inReplyTo uint32, args ...any) error {
 	var member, replied bool
 	err := tx.QueryRow(ctx, `SELECT
