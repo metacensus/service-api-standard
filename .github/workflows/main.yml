@@ -10,7 +10,9 @@ on:
     - cron: "23 3 * * 0"
 
 # Every run is a group of its own and none is cancelled, so each push to main
-# finishes its run and no staging rollout stops midway.
+# finishes its run and no staging rollout stops midway. Runs may overlap: only
+# a run whose commit is main's head when publish starts moves main and restarts
+# staging.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
