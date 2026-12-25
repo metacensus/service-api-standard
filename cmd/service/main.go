@@ -27,6 +27,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/objectstore"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
+	"github.com/metacensus/service-api-standard/internal/runchat"
 	"github.com/metacensus/service-api-standard/internal/server"
 	"github.com/metacensus/service-api-standard/internal/stats"
 	"github.com/metacensus/service-api-standard/internal/worker"
@@ -113,8 +114,9 @@ func run(logger *slog.Logger) int {
 		runChatWorker = &b
 	}
 	var (
-		agent  analysis.Agent
-		runner analysis.Runner
+		agent   analysis.Agent
+		runner  analysis.Runner
+		runChat runchat.Agent
 	)
 	if cfg.TemporalAddress != "" {
 		workers, err := stats.Dial(cfg.TemporalAddress, cfg.TemporalNamespace, cfg.StatsTaskQueue, logger)
@@ -132,8 +134,18 @@ func run(logger *slog.Logger) int {
 			stop()
 			reaping.Wait()
 		}()
+		if cfg.RunChatTaskQueue != "" {
+			runChat = workers.RunChat(cfg.RunChatTaskQueue)
+			sweeper := &runchat.Sweeper{Messages: postgres.NewRunChats(pool), Agent: runChat, Now: svc.Now, Logger: logger}
+			var sweeping sync.WaitGroup
+			sweeping.Go(func() { sweeper.Run(ctx) })
+			defer func() {
+				stop()
+				sweeping.Wait()
+			}()
+		}
 	}
-	if err := server.New(cfg.Port, api(svc, analysisWorker, runChatWorker, agent, runner, logger), logger).Run(ctx); err != nil {
+	if err := server.New(cfg.Port, api(svc, analysisWorker, runChatWorker, agent, runner, runChat, logger), logger).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -215,8 +227,8 @@ func filesBucket(svc *service.Config, pool *pgxpool.Pool, cfg *config.Config, ob
 // member's message; runner, when set, starts each Analysis. Each worker, when
 // set, is bound as its Binding says: the analysis worker to every spec's
 // session and every Analysis started, the run chat worker to every run's
-// conversations.
-func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agent analysis.Agent, runner analysis.Runner, logger *slog.Logger) analysis.Mount {
+// conversations. RunChat, when set, is woken by each member's message to a run.
+func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agent analysis.Agent, runner analysis.Runner, runChat runchat.Agent, logger *slog.Logger) analysis.Mount {
 	var admit func(rpc string) func(http.Handler) http.Handler
 	var identity string
 	var bindings []worker.Binding
@@ -237,6 +249,7 @@ func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agen
 	handlers := service.New(svc)
 	return analysis.Mount{
 		Handlers: handlers,
+		RunChat:  runchat.New(runchat.Config{Handlers: handlers, Agent: runChat, Logger: logger}),
 		Sessions: svc.Sessions,
 		Admit:    admit,
 		Routes: analysis.New(analysis.Config{

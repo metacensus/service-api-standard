@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
@@ -95,9 +96,91 @@ func TestRunChats_OneReplyPerMemberMessage(t *testing.T) {
 		t.Errorf("conversation = %v, %v, want the member message and its one reply: a refusal stores nothing", got, err)
 	}
 	// The unique index holds a second reply that slips past the check.
-	_, err = pool.Exec(ctx, `INSERT INTO run_messages (run_id, user_id, seq, record) VALUES ($1, $2, 3, '{"inReplyTo": 1}')`, runID, userID)
+	_, err = pool.Exec(ctx, `INSERT INTO run_messages (run_id, user_id, seq, recorded, record) VALUES ($1, $2, 3, now(), '{"inReplyTo": 1}')`, runID, userID)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 		t.Errorf("a second reply inserted past the check = %v, want unique_violation 23505", err)
+	}
+}
+
+// The sweep lists a conversation's newest member message when no agent reply
+// answers it and it was recorded within the window, and pages through them.
+func TestRunChats_ListUnansweredRunChatMessages(t *testing.T) {
+	ctx := t.Context()
+	pool := pgtest.Fresh(t)
+	runs, chats := postgres.NewRuns(pool), postgres.NewRunChats(pool)
+	now := time.Now()
+	from, to := now.Add(-30*time.Minute), now.Add(-2*time.Minute)
+
+	type step struct {
+		reply bool // an agent reply to the conversation's latest member message
+		age   time.Duration
+	}
+	conversations := []struct {
+		name  string
+		steps []step
+		// want is the seq listed, 0 for none.
+		want uint32
+	}{
+		{"unanswered in the window", []step{{false, 10 * time.Minute}}, 1},
+		{"answered", []step{{false, 10 * time.Minute}, {true, 9 * time.Minute}}, 0},
+		{"too new", []step{{false, time.Minute}}, 0},
+		{"too old", []step{{false, 40 * time.Minute}}, 0},
+		{"a newer message supersedes an unanswered one", []step{{false, 20 * time.Minute}, {false, 10 * time.Minute}}, 2},
+		{"a newer message after an answered one", []step{{false, 20 * time.Minute}, {true, 19 * time.Minute}, {false, 10 * time.Minute}}, 3},
+		{"an unanswered message followed by one too new", []step{{false, 20 * time.Minute}, {false, time.Minute}}, 0},
+	}
+	want := map[string]uint32{}
+	for _, c := range conversations {
+		runID, topicID, userID := store.NewID(store.RunID), store.NewID(store.TopicID), store.NewID(store.UserID)
+		if err := runs.CreateRun(ctx, &v1.Run{Id: runID, TopicId: topicID}); err != nil {
+			t.Fatal(err)
+		}
+		var latest uint32
+		for _, s := range c.steps {
+			m := &v1.RunChatMessage{TopicId: topicID, RunId: runID, UserId: userID, Text: "x", Recorded: timestamppb.New(now.Add(-s.age))}
+			if s.reply {
+				m.Role, m.InReplyTo = v1.AnalysisChatMessage_Agent, latest
+				if err := chats.ReplyRunChatMessage(ctx, m); err != nil {
+					t.Fatalf("%s: %v", c.name, err)
+				}
+				continue
+			}
+			m.Role = v1.AnalysisChatMessage_Member
+			if err := chats.SendRunChatMessage(ctx, m); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			latest = m.Seq
+		}
+		if c.want != 0 {
+			want[runID+"/"+userID] = c.want
+		}
+	}
+
+	// One at a time, so each page's cursor is exercised.
+	got := map[string]uint32{}
+	var after *v1.RunChatMessage
+	for {
+		page, err := chats.ListUnansweredRunChatMessages(ctx, from, to, after, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		after = page[0]
+		key := after.GetRunId() + "/" + after.GetUserId()
+		if _, dup := got[key]; dup {
+			t.Fatalf("%s listed twice", key)
+		}
+		got[key] = after.GetSeq()
+	}
+	if len(got) != len(want) {
+		t.Fatalf("listed %v, want %v", got, want)
+	}
+	for k, seq := range want {
+		if got[k] != seq {
+			t.Errorf("%s listed seq %d, want %d (all: %v)", k, got[k], seq, got)
+		}
 	}
 }

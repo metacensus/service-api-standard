@@ -62,7 +62,7 @@ func TestRunSeal(t *testing.T) {
 	pool := pgtest.Fresh(t)
 	serve := func(cfg *config.Config) *httptest.Server {
 		svc := serviceConfig(pool, cfg, ncbi.URL, "http://doi.invalid")
-		ts := httptest.NewServer(server.New(0, api(svc, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+		ts := httptest.NewServer(server.New(0, api(svc, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 		t.Cleanup(ts.Close)
 		return ts
 	}

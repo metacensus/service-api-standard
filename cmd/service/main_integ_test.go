@@ -147,7 +147,7 @@ func TestServiceConfig(t *testing.T) {
 	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
 	client, bucket := s3test.Bucket(t)
 	filesBucket(&cfg, pool, &config.Config{FilesBucket: bucket}, client)
-	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -289,7 +289,7 @@ func TestServiceConfig(t *testing.T) {
 		if unbucketed.Bytes != nil {
 			t.Fatalf("serviceConfig(...).Bytes = %v, want nil", unbucketed.Bytes)
 		}
-		nts := httptest.NewServer(server.New(0, api(unbucketed, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+		nts := httptest.NewServer(server.New(0, api(unbucketed, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 		t.Cleanup(nts.Close)
 		var pub v1.Publication
 		call(t, nts, "/publication", token, &v1.PublicationCreateRequest{Identifier: workDOI}, http.StatusOK, &pub)
@@ -504,7 +504,7 @@ func TestWorkerAdmission(t *testing.T) {
 	t.Cleanup(ncbi.Close)
 	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, ncbi.URL, "http://doi.invalid")
 	rn := &runner{}
-	ts := httptest.NewServer(server.New(0, api(cfg, analysisWorker(cfg.Analyses.(worker.Scope)), nil, nil, rn, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, analysisWorker(cfg.Analyses.(worker.Scope)), nil, nil, rn, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -664,7 +664,7 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	if runChat {
 		runChatBinding = runChatWorker()
 	}
-	ts := httptest.NewServer(server.New(0, api(cfg, analysisBinding, runChatBinding, nil, &runner{}, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	ts := httptest.NewServer(server.New(0, api(cfg, analysisBinding, runChatBinding, nil, &runner{}, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)

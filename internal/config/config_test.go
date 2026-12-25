@@ -89,20 +89,40 @@ func TestLoad(t *testing.T) {
 			override: map[string]string{
 				"ANALYSIS_WORKER": "system:serviceaccount:staging:stats-agent", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard",
 				"RUN_CHAT_WORKER": " system:serviceaccount:staging:run-chat-agent ", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard-run-chat",
+				"TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats", "RUN_CHAT_TASK_QUEUE": "run-chat",
 			},
 			want: &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"},
 				AnalysisWorker: "system:serviceaccount:staging:stats-agent", AnalysisWorkerAudience: "service-api-standard",
-				RunChatWorker: "system:serviceaccount:staging:run-chat-agent", RunChatWorkerAudience: "service-api-standard-run-chat"},
+				RunChatWorker: "system:serviceaccount:staging:run-chat-agent", RunChatWorkerAudience: "service-api-standard-run-chat",
+				TemporalAddress: "temporal:7233", TemporalNamespace: "app", StatsTaskQueue: "stats", RunChatTaskQueue: "run-chat"},
 		},
 		{
 			name:     "success - the run chat worker alone",
-			override: map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard"},
+			override: map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard", "TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats", "RUN_CHAT_TASK_QUEUE": "run-chat"},
 			want: &Config{TrustedProxyHops: 1, Port: 3001, DatabaseURL: "postgres://db/x", AllowedOrigins: []string{"http://localhost:5173"},
-				RunChatWorker: "system:serviceaccount:staging:run-chat-agent", RunChatWorkerAudience: "service-api-standard"},
+				RunChatWorker: "system:serviceaccount:staging:run-chat-agent", RunChatWorkerAudience: "service-api-standard",
+				TemporalAddress: "temporal:7233", TemporalNamespace: "app", StatsTaskQueue: "stats", RunChatTaskQueue: "run-chat"},
+		},
+		{
+			name: "error - the run chat worker without its task queue",
+			override: map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard",
+				"TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats"},
+			wantProblems: []string{"RUN_CHAT_WORKER and RUN_CHAT_TASK_QUEUE are set together or not at all"},
+		},
+		{
+			name:         "error - a run chat task queue without the worker",
+			override:     map[string]string{"RUN_CHAT_TASK_QUEUE": "run-chat", "TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats"},
+			wantProblems: []string{"RUN_CHAT_WORKER and RUN_CHAT_TASK_QUEUE are set together or not at all"},
+		},
+		{
+			name: "error - the run chat worker without temporal",
+			override: map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard",
+				"RUN_CHAT_TASK_QUEUE": "run-chat"},
+			wantProblems: []string{"RUN_CHAT_WORKER and RUN_CHAT_TASK_QUEUE need TEMPORAL_ADDRESS: a member's message wakes the agent through Temporal"},
 		},
 		{
 			name:         "error - the run chat worker without its audience",
-			override:     map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent"},
+			override:     map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats", "RUN_CHAT_TASK_QUEUE": "run-chat"},
 			wantProblems: []string{"RUN_CHAT_WORKER and RUN_CHAT_WORKER_AUDIENCE are set together or not at all"},
 		},
 		{
@@ -112,12 +132,12 @@ func TestLoad(t *testing.T) {
 		},
 		{
 			name:         "error - the run chat worker's cluster API server audience",
-			override:     map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "https://kubernetes.default.svc.cluster.local"},
+			override:     map[string]string{"RUN_CHAT_WORKER": "system:serviceaccount:staging:run-chat-agent", "RUN_CHAT_WORKER_AUDIENCE": "https://kubernetes.default.svc.cluster.local", "TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats", "RUN_CHAT_TASK_QUEUE": "run-chat"},
 			wantProblems: []string{"RUN_CHAT_WORKER_AUDIENCE must be the API's own, not the cluster API server's"},
 		},
 		{
 			name:         "error - a run chat worker that is not a service account",
-			override:     map[string]string{"RUN_CHAT_WORKER": "user:chat", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard"},
+			override:     map[string]string{"RUN_CHAT_WORKER": "user:chat", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard", "TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats", "RUN_CHAT_TASK_QUEUE": "run-chat"},
 			wantProblems: []string{`RUN_CHAT_WORKER must be system:serviceaccount:<namespace>:<name> (got "user:chat")`},
 		},
 		{
@@ -125,6 +145,7 @@ func TestLoad(t *testing.T) {
 			override: map[string]string{
 				"ANALYSIS_WORKER": "system:serviceaccount:staging:agent", "ANALYSIS_WORKER_AUDIENCE": "service-api-standard",
 				"RUN_CHAT_WORKER": "system:serviceaccount:staging:agent", "RUN_CHAT_WORKER_AUDIENCE": "service-api-standard-run-chat",
+				"TEMPORAL_ADDRESS": "temporal:7233", "TEMPORAL_NAMESPACE": "app", "STATS_TASK_QUEUE": "stats", "RUN_CHAT_TASK_QUEUE": "run-chat",
 			},
 			wantProblems: []string{"RUN_CHAT_WORKER must differ from ANALYSIS_WORKER: each reply route refuses the other's agent"},
 		},
