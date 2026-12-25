@@ -9,10 +9,10 @@ on:
   schedule:
     - cron: "23 3 * * 0"
 
-# A newer run waits for an older one rather than cancelling it, so it never
-# stops a staging rollout midway.
+# Every run is a group of its own and none is cancelled, so each push to main
+# finishes its run and no staging rollout stops midway.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
 
 permissions:
