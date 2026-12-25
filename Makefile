@@ -1,5 +1,5 @@
 .PHONY: shared build run test test-race test-adapter test-artifact test-integration \
-        fmt fmt-check vet tidy-check golangci lint check docker-build
+        fmt fmt-check vet tidy-check golangci lint check docker-build release-guard
 
 .DEFAULT_GOAL := help
 
@@ -102,7 +102,8 @@ docker-build:
 
 ## release-guard — refuse a release while go.mod requires an unreleased metacensus/library-api
 release-guard:
-	@API=$$(GOWORK=off go list -m -f '{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/metacensus/library-api); \
+	@set -e; \
+	API=$$(GOWORK=off go list -m -f '{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/metacensus/library-api); \
 	if printf '%s' "$$API" | grep -Eq '[0-9]{14}-[0-9a-f]{12}|=>'; then \
 		echo "Error: go.mod requires github.com/metacensus/library-api $$API, not a release; refusing to tag"; \
 		exit 1; \
