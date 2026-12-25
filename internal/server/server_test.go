@@ -395,7 +395,10 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, _ := io.ReadAll(resp.Body)
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
 			_ = resp.Body.Close()
 			if resp.StatusCode != tt.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, tt.wantStatus, b)
@@ -428,7 +431,10 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 			if msg, _ := got["error"].(string); !strings.Contains(msg, tt.wantError) {
 				t.Errorf("error = %q, want it to contain %q", msg, tt.wantError)
 			}
-			line, _ := json.Marshal(got)
+			line, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, leaked := range []string{bodyMarker, pathMarker} {
 				if strings.Contains(string(line), leaked) {
 					t.Errorf("line carries the request's %q: %s", leaked, line)
