@@ -1,6 +1,5 @@
-.PHONY: help build run test test-race test-adapter test-artifact test-integration \
-        fmt fmt-check vet tidy-check golangci lint check hooks docker-build \
-        release latest
+.PHONY: shared build run test test-race test-adapter test-artifact test-integration \
+        fmt fmt-check vet tidy-check golangci lint check docker-build
 
 .DEFAULT_GOAL := help
 
@@ -20,8 +19,18 @@ export GOWORK := off
 # built with an older Go refuses a newer module, and CI must agree with a laptop.
 GOLANGCI_LINT := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
-help:
-	@awk -F' — ' '/^## /{ sub(/^## /, ""); printf "  make %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+# help, hooks, latest and release come from metacensus/skills' make/release.mk
+# at this commit; make fetches it into the gitignored .shared/ when it is missing.
+SHARED_REF    := 503d3aed962cb244d76d8220ffbd564d5bac2fb7
+SHARED        := .shared/$(SHARED_REF)
+FIRST_VERSION := 1.0.0
+-include $(SHARED)/release.mk
+
+## shared — fetch the shared make fragment at SHARED_REF
+shared: $(SHARED)/release.mk
+
+$(SHARED)/release.mk:
+	mkdir -p $(@D) && curl -fsSL https://raw.githubusercontent.com/metacensus/skills/$(SHARED_REF)/make/release.mk -o $@.tmp && mv $@.tmp $@
 
 ## build — compile the service to ./bin/service
 build:
@@ -85,39 +94,16 @@ golangci:
 lint: fmt-check vet tidy-check golangci
 
 ## check — lint, race tests and both integration suites
-check: lint test-race test-integration
-
-## hooks — opt in to the pre-commit hook; unset core.hooksPath to opt out
-hooks:
-	git config core.hooksPath scripts/hooks
-	@echo "core.hooksPath set to scripts/hooks"
+check: shared lint test-race test-integration
 
 ## docker-build — build the image for this machine's arch
 docker-build:
 	docker build -t $(IMAGE):$(IMAGE_TAG) .
 
-VERSION ?=
-TYPE    ?= patch
-
-## release — refuse an unreleased metacensus/library-api, then tag and push the next version (TYPE=patch|minor|major, or VERSION=1.2.3)
-release:
-	@set -e; \
-	VERSION=$$(./scripts/version.sh "$(VERSION)" "$(TYPE)"); \
-	TAG="v$$VERSION"; \
-	API=$$(GOWORK=off go list -m -f '{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/metacensus/library-api); \
+## release-guard — refuse a release while go.mod requires an unreleased metacensus/library-api
+release-guard:
+	@API=$$(GOWORK=off go list -m -f '{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}' github.com/metacensus/library-api); \
 	if printf '%s' "$$API" | grep -Eq '[0-9]{14}-[0-9a-f]{12}|=>'; then \
 		echo "Error: go.mod requires github.com/metacensus/library-api $$API, not a release; refusing to tag"; \
 		exit 1; \
-	fi; \
-	MSG="Release $$VERSION"; \
-	if git ls-remote --exit-code --tags origin "refs/tags/$$TAG" >/dev/null 2>&1; then \
-		echo "Error: Tag $$TAG already exists on origin"; \
-		exit 1; \
-	fi; \
-	git tag -a "$$TAG" -m "$$MSG" && \
-	git push origin "$$TAG" && \
-	echo "Released: $$TAG"
-
-## latest — print the most recent version tag
-latest:
-	@bash -c '. scripts/version.sh && get_latest_version'
+	fi
