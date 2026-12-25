@@ -2,7 +2,7 @@
 
 Decisions with no single declaration to sit beside. Per-declaration detail is a comment beside the code; the [README](README.md) orients an operator.
 
-A route is added in the contract first, then given a store method here. One exception stands: `go/service` leaves `CreateAnalysis` at 503, with no runner to start, and wakes no agent after a member's message, so `internal/analysis` serves those two routes over `go/service`'s handlers, starting an Analysis on the stats workers and waking the spec's agent. A new `store.Store` method reaches this repo last: service-api-chain implements it before library-api declares it, and this repo implements it in the bump pull request that brings the library-api release carrying it ([metacensus/library-api#97](https://github.com/metacensus/library-api/issues/97)). Nothing here gates a library-api change.
+A route is added in the contract first, then given a store method here. One exception stands: `go/service` leaves `CreateAnalysis` at 503, with no runner to start, and wakes no agent after a member's message, so `internal/analysis` serves those two routes over `go/service`'s handlers, starting an Analysis on the stats workers and waking the spec's agent. A new `store.Store` method is implemented here first, as in service-api-chain, before library-api declares it: write it against the unmerged library-api with `go mod edit -replace github.com/metacensus/library-api=<your library-api checkout>`, locally, prove it with `make api-check`, the build, unit tests and every `storetest` harness, then merge it here; a method `store.Store` does not declare yet is harmless. Pull requests here run `make api-check` against library-api's `main`.
 
 ## Storage: whole records, constraint columns
 

@@ -69,6 +69,38 @@ jobs:
           restore-keys: go-adapter-${{ runner.os }}-
       - run: make test-adapter
 
+  api-main:
+    name: Against library-api's main
+    # Pull requests only: main's image publish needs this build, and must not
+    # wait on a library-api change.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout library-api's main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: metacensus/library-api
+          ref: main
+          persist-credentials: false
+          # Dot-prefixed, so ./... patterns skip it.
+          path: .library-api
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Replace library-api with its main
+        run: |
+          go mod edit -replace "github.com/metacensus/library-api=$GITHUB_WORKSPACE/.library-api"
+          echo "Built against metacensus/library-api@$(git -C .library-api rev-parse HEAD)." >> "$GITHUB_STEP_SUMMARY"
+      # -mod=mod records go.sum entries for anything library-api's main requires.
+      - run: make api-check
+        env:
+          GOWORK: "off"
+          GOFLAGS: -mod=mod
+
   artifact:
     name: Image
     runs-on: ubuntu-latest
