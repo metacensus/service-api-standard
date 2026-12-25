@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/auth"
 )
 
-// Sessions is auth.Sessions over Postgres. Only the SHA-256 of each token is
+// Sessions is auth.AccountSessions over Postgres. Only the SHA-256 of each token is
 // stored, so a database or backup leak yields no bearer token. Every expiry is
 // compared against the injected clock, never the database's.
 type Sessions struct {
@@ -23,7 +24,7 @@ type Sessions struct {
 	refreshTTL time.Duration
 }
 
-var _ auth.Sessions = (*Sessions)(nil)
+var _ auth.AccountSessions = (*Sessions)(nil)
 
 // SessionsConfig tunes Sessions; each zero field takes auth.MemoryConfig's default.
 type SessionsConfig struct {
@@ -133,6 +134,35 @@ func (s *Sessions) Revoke(ctx context.Context, refresh string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM session_tokens WHERE session_id IN
 		(SELECT session_id FROM session_tokens WHERE hash = $1 AND kind = 'refresh')`, digest(refresh))
 	return fail("Revoke", err)
+}
+
+// RevokeCaller drops every token of callerID, access and refresh, of every
+// lineage, in one statement. It runs under repeatable read, so a Refresh that
+// rotated one of the caller's tokens after the statement's snapshot fails it
+// with a serialization failure, and it runs again over a snapshot holding what
+// that Refresh minted. A Refresh that comes to a token after it waits, then
+// finds the token gone and mints nothing.
+func (s *Sessions) RevokeCaller(ctx context.Context, callerID string) error {
+	var err error
+	for range revokeCallerAttempts {
+		err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM session_tokens WHERE caller_id = $1`, callerID)
+			return err
+		})
+		if !serializationFailure(err) {
+			break
+		}
+	}
+	return fail("RevokeCaller", err)
+}
+
+// revokeCallerAttempts bounds RevokeCaller's runs: each beyond the first
+// follows a Refresh of the caller that landed while the last one ran.
+const revokeCallerAttempts = 8
+
+func serializationFailure(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40001"
 }
 
 // mint stores one access and refresh pair on a lineage. Times are cut to the

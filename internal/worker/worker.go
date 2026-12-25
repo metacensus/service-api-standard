@@ -294,11 +294,12 @@ func admittedFrom(ctx context.Context) (admitted, bool) {
 }
 
 // Sessions resolves a member's token, and else the token of the worker
-// Middleware admitted on the request.
-type Sessions struct{ auth.Sessions }
+// Middleware admitted on the request. RevokeCaller ends a member's sessions
+// alone: a worker's token is its binding's, never a session.
+type Sessions struct{ auth.AccountSessions }
 
 func (s Sessions) Resolve(ctx context.Context, token string) (string, error) {
-	id, err := s.Sessions.Resolve(ctx, token)
+	id, err := s.AccountSessions.Resolve(ctx, token)
 	if err == nil {
 		return id, nil
 	}

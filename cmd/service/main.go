@@ -16,6 +16,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/doi"
 	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
@@ -242,7 +243,7 @@ func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agen
 	}
 	if len(bindings) > 0 {
 		admit = (&worker.Admission{Bindings: bindings, Users: svc.Sessions, OnError: server.LogFault(logger)}).Middleware
-		svc.Sessions = worker.Sessions{Sessions: svc.Sessions}
+		svc.Sessions = worker.Sessions{AccountSessions: svc.Sessions.(auth.AccountSessions)}
 		svc.Store = worker.Members{Store: svc.Store}
 	}
 	svc.Worker = identity
