@@ -135,3 +135,39 @@ func (w *Workers) Gone(ctx context.Context, analysisID string) (bool, error) {
 	}
 	return resp.GetWorkflowExecutionInfo().GetStatus() != enums.WORKFLOW_EXECUTION_STATUS_RUNNING, nil
 }
+
+// RunChatWorkflow is the run chat agent's workflow type; it takes the same
+// MessageSignal.
+const RunChatWorkflow = "ConverseRun"
+
+// RunChatWorkflowID is the workflow of one member's conversation on a run.
+func RunChatWorkflowID(topicID, runID, userID string) string {
+	return "run-chat/" + topicID + "/" + runID + "/" + userID
+}
+
+// RunChat is runchat.Agent over Temporal: it wakes the run chat agent on its
+// own task queue, through the client of the Workers it came from.
+type RunChat struct {
+	Client    Client
+	TaskQueue string
+}
+
+// RunChat is the run chat agent's client, sharing w's connection.
+func (w *Workers) RunChat(taskQueue string) *RunChat {
+	return &RunChat{Client: w.Client, TaskQueue: taskQueue}
+}
+
+// Wake signal-with-starts the conversation of record's member on its run. The
+// workflow's input is the conversation's RunChatMessageListRequest, with after
+// 0, and the signal's the same with after the seq before record's.
+func (r *RunChat) Wake(ctx context.Context, record *v1.RunChatMessage) error {
+	id := RunChatWorkflowID(record.GetTopicId(), record.GetRunId(), record.GetUserId())
+	conversation := &v1.RunChatMessageListRequest{TopicId: record.GetTopicId(), RunId: record.GetRunId(), UserId: record.GetUserId()}
+	signal := &v1.RunChatMessageListRequest{TopicId: record.GetTopicId(), RunId: record.GetRunId(), UserId: record.GetUserId(), After: record.GetSeq() - 1}
+	_, err := r.Client.SignalWithStartWorkflow(ctx, id, MessageSignal, signal,
+		client.StartWorkflowOptions{ID: id, TaskQueue: r.TaskQueue}, RunChatWorkflow, conversation)
+	if err != nil {
+		return fmt.Errorf("stats: signal-with-start %s: %w", id, err)
+	}
+	return nil
+}

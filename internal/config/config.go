@@ -62,6 +62,10 @@ type Config struct {
 	// sending a message answers 503. It differs from AnalysisWorker.
 	RunChatWorker         string
 	RunChatWorkerAudience string
+	// RunChatTaskQueue is the task queue of the run chat agent's workflows; set
+	// exactly when RunChatWorker is, and with TemporalAddress, which a member's
+	// message wakes the agent through.
+	RunChatTaskQueue string
 	// TemporalAddress, TemporalNamespace and StatsTaskQueue name where a
 	// spec's agent session runs, in plaintext; all set or none, and none
 	// starts no session.
@@ -169,6 +173,14 @@ func Load(getenv func(string) string) (*Config, error) {
 		problems = append(problems, "TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE and STATS_TASK_QUEUE are set together or not at all")
 	}
 
+	runChatQueue := strings.TrimSpace(getenv("RUN_CHAT_TASK_QUEUE"))
+	if (runChatWorker == "") != (runChatQueue == "") {
+		problems = append(problems, "RUN_CHAT_WORKER and RUN_CHAT_TASK_QUEUE are set together or not at all")
+	}
+	if (runChatWorker != "" || runChatQueue != "") && temporal[0] == "" {
+		problems = append(problems, "RUN_CHAT_WORKER and RUN_CHAT_TASK_QUEUE need TEMPORAL_ADDRESS: a member's message wakes the agent through Temporal")
+	}
+
 	bucket, region := strings.TrimSpace(getenv("FILES_BUCKET")), strings.TrimSpace(getenv("AWS_REGION"))
 	if bucket != "" && region == "" {
 		problems = append(problems, "AWS_REGION is required with FILES_BUCKET: the bucket's region")
@@ -216,7 +228,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], FilesBucket: bucket, AWSRegion: region, AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
+	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], FilesBucket: bucket, AWSRegion: region, AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, RunChatTaskQueue: runChatQueue, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
 }
 
 // workerPair reads the service account name holds and the audience of its
