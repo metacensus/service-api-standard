@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -96,5 +97,43 @@ func TestSessions_IssuePrunesExpiredRows(t *testing.T) {
 	}
 	if rows != 2 {
 		t.Errorf("rows after the second Issue = %d, want only its pair", rows)
+	}
+}
+
+// TestSessions_RevokeCallerConcurrentRefresh races RevokeCaller with a
+// Refresh of each of the caller's lineages and a logout of another: once all
+// return, the caller holds no token row, whichever won each race.
+func TestSessions_RevokeCallerConcurrentRefresh(t *testing.T) {
+	ctx := t.Context()
+	pool := pgtest.Shared(t)
+	s := postgres.NewSessions(pool, postgres.SessionsConfig{})
+	for round := range 20 {
+		caller := fmt.Sprintf("revoke-caller-%d-%d", round, time.Now().UnixNano())
+		const lineages = 4
+		var toks []auth.Tokens
+		for range lineages + 1 {
+			tok, err := s.Issue(ctx, caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			toks = append(toks, tok)
+		}
+		var wg sync.WaitGroup
+		for _, tok := range toks[:lineages] {
+			wg.Go(func() { _, _, _ = s.Refresh(ctx, tok.Refresh) })
+		}
+		wg.Go(func() { _ = s.Revoke(ctx, toks[lineages].Refresh) })
+		if err := s.RevokeCaller(ctx, caller); err != nil {
+			t.Fatalf("RevokeCaller: %v", err)
+		}
+		wg.Wait()
+
+		var rows int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM session_tokens WHERE caller_id = $1`, caller).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 0 {
+			t.Fatalf("round %d: %d token rows of the caller outlive RevokeCaller, want 0", round, rows)
+		}
 	}
 }

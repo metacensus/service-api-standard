@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/auth"
 )
@@ -94,7 +93,8 @@ func (s *Sessions) Resolve(ctx context.Context, access string) (string, error) {
 
 // Refresh deletes the refresh token and mints its successor in one
 // transaction, so a token rotates at most once; an expired one is consumed and
-// refused.
+// refused. It takes the caller's lock before the delete, so a RevokeCaller
+// either waits for the successor and drops it, or drops the token first.
 func (s *Sessions) Refresh(ctx context.Context, refresh string) (string, auth.Tokens, error) {
 	const op = "Refresh"
 	var caller string
@@ -103,8 +103,14 @@ func (s *Sessions) Refresh(ctx context.Context, refresh string) (string, auth.To
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var session string
 		var expires time.Time
-		err := tx.QueryRow(ctx, `DELETE FROM session_tokens WHERE hash = $1 AND kind = 'refresh' RETURNING caller_id, session_id, expires_at`, digest(refresh)).
-			Scan(&caller, &session, &expires)
+		err := tx.QueryRow(ctx, `SELECT caller_id FROM session_tokens WHERE hash = $1 AND kind = 'refresh'`, digest(refresh)).Scan(&caller)
+		if err == nil {
+			err = lockCaller(ctx, tx, caller)
+		}
+		if err == nil {
+			err = tx.QueryRow(ctx, `DELETE FROM session_tokens WHERE hash = $1 AND kind = 'refresh' RETURNING session_id, expires_at`, digest(refresh)).
+				Scan(&session, &expires)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			refused = errors.New("auth: refresh token not found")
 			return nil
@@ -137,32 +143,28 @@ func (s *Sessions) Revoke(ctx context.Context, refresh string) error {
 }
 
 // RevokeCaller drops every token of callerID, access and refresh, of every
-// lineage, in one statement. It runs under repeatable read, so a Refresh that
-// rotated one of the caller's tokens after the statement's snapshot fails it
-// with a serialization failure, and it runs again over a snapshot holding what
-// that Refresh minted. A Refresh that comes to a token after it waits, then
-// finds the token gone and mints nothing.
+// lineage. It holds the caller's lock, as Refresh does before it mints, and
+// deletes in a statement after taking it, so the delete sees every pair a
+// Refresh minted first, and a Refresh after it finds its token gone.
 func (s *Sessions) RevokeCaller(ctx context.Context, callerID string) error {
-	var err error
-	for range revokeCallerAttempts {
-		err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `DELETE FROM session_tokens WHERE caller_id = $1`, callerID)
+	return fail("RevokeCaller", pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockCaller(ctx, tx, callerID); err != nil {
 			return err
-		})
-		if !serializationFailure(err) {
-			break
 		}
-	}
-	return fail("RevokeCaller", err)
+		_, err := tx.Exec(ctx, `DELETE FROM session_tokens WHERE caller_id = $1`, callerID)
+		return err
+	}))
 }
 
-// revokeCallerAttempts bounds RevokeCaller's runs: each beyond the first
-// follows a Refresh of the caller that landed while the last one ran.
-const revokeCallerAttempts = 8
+// callerLocks is the advisory-lock class of a caller's sessions. A
+// two-key lock never shares a key with Migrate's one-key lock.
+const callerLocks = 1
 
-func serializationFailure(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "40001"
+// lockCaller holds callerID's lock until tx ends, serializing a Refresh with a
+// RevokeCaller of its caller.
+func lockCaller(ctx context.Context, tx pgx.Tx, callerID string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, callerLocks, callerID)
+	return err
 }
 
 // mint stores one access and refresh pair on a lineage. Times are cut to the

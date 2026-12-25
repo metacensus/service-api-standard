@@ -294,12 +294,31 @@ func admittedFrom(ctx context.Context) (admitted, bool) {
 }
 
 // Sessions resolves a member's token, and else the token of the worker
-// Middleware admitted on the request. RevokeCaller ends a member's sessions
-// alone: a worker's token is its binding's, never a session.
-type Sessions struct{ auth.AccountSessions }
+// Middleware admitted on the request.
+type Sessions struct{ auth.Sessions }
+
+// WithWorker is s as Sessions, an auth.AccountSessions still when s is one, so
+// a service behind it ends an account's sessions only where s can. RevokeCaller
+// ends a member's sessions alone: a worker's token is its binding's, never a
+// session.
+func WithWorker(s auth.Sessions) auth.Sessions {
+	if account, ok := s.(auth.AccountSessions); ok {
+		return accountSessions{Sessions{s}, account}
+	}
+	return Sessions{s}
+}
+
+type accountSessions struct {
+	Sessions
+	account auth.AccountSessions
+}
+
+func (s accountSessions) RevokeCaller(ctx context.Context, callerID string) error {
+	return s.account.RevokeCaller(ctx, callerID)
+}
 
 func (s Sessions) Resolve(ctx context.Context, token string) (string, error) {
-	id, err := s.AccountSessions.Resolve(ctx, token)
+	id, err := s.Sessions.Resolve(ctx, token)
 	if err == nil {
 		return id, nil
 	}
