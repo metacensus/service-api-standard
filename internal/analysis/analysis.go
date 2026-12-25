@@ -103,19 +103,23 @@ func (r *Routes) SendAnalysisChatMessage(ctx context.Context, req *v1.AnalysisCh
 // wake tells the spec's agent of the stored message. The message stands
 // whether or not it hears: a failure is logged and recorded on the spec's
 // session as Failed, and the send answers as stored.
-func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisChatMessage) {
+func (r *Routes) wake(parent context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisChatMessage) {
 	if r.cfg.Agent == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wakeTimeout)
+	wakeCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), wakeTimeout)
 	defer cancel()
-	if err := r.cfg.Agent.Wake(ctx, sandbox, record); err != nil {
+	if err := r.cfg.Agent.Wake(wakeCtx, sandbox, record); err != nil {
 		r.cfg.Logger.Warn("the spec's agent was not woken",
 			slog.String("event", "analysis_agent_unwoken"),
 			slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
 			slog.Uint64("seq", uint64(record.GetSeq())),
 			slog.String("error", err.Error()))
-		if ferr := r.cfg.Analyses.FailAnalysisSession(ctx, record.GetTopicId(), record.GetAnalysisSpecId(), r.cfg.Now()); ferr != nil {
+		// A wake that timed out leaves wakeCtx expired, so the failure is
+		// recorded under a deadline of its own.
+		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(parent), wakeTimeout)
+		defer cancelFail()
+		if ferr := r.cfg.Analyses.FailAnalysisSession(failCtx, record.GetTopicId(), record.GetAnalysisSpecId(), r.cfg.Now()); ferr != nil {
 			r.cfg.Logger.Warn("the spec's session was not marked failed",
 				slog.String("event", "analysis_session_unfailed"),
 				slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
@@ -125,7 +129,7 @@ func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, reco
 }
 
 // wakeTimeout bounds how long a send waits on the agent's workflow.
-const wakeTimeout = 5 * time.Second
+var wakeTimeout = 5 * time.Second
 
 // CreateAnalysis is go/service's, but a sandbox no worker runs answers 503
 // before anything is stored, and a worker that does not start leaves the

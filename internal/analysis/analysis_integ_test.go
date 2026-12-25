@@ -44,15 +44,16 @@ func (a agent) Wake(context.Context, v1.AnalysisSandbox_Kind, *v1.AnalysisChatMe
 // reads the spec's session: a Wake that fails leaves it Failed at the send's
 // time, one that succeeds leaves it Reading.
 func TestSendAnalysisChatMessage_SessionState(t *testing.T) {
-	now := time.Date(2026, 12, 24, 10, 0, 0, 123456789, time.UTC)
+	sentAt := time.Date(2026, 12, 24, 10, 0, 0, 123456789, time.UTC)
+	failedAt := sentAt.Add(time.Minute)
 	cases := []struct {
 		name     string
 		wakeErr  error
 		want     v1.AnalysisSession_State
 		wantTime time.Time
 	}{
-		{"a woken agent reads", nil, v1.AnalysisSession_Reading, time.Time{}},
-		{"an agent that cannot be woken leaves the session failed", errors.New("temporal down"), v1.AnalysisSession_Failed, now},
+		{"a woken agent reads", nil, v1.AnalysisSession_Reading, sentAt},
+		{"an agent that cannot be woken leaves the session failed", errors.New("temporal down"), v1.AnalysisSession_Failed, failedAt},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,11 +67,11 @@ func TestSendAnalysisChatMessage_SessionState(t *testing.T) {
 			r := analysis.New(analysis.Config{
 				Store:    members{},
 				Analyses: analyses,
-				Handlers: service.New(service.Config{Store: members{}, Analyses: analyses, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})}),
+				Handlers: service.New(service.Config{Store: members{}, Analyses: analyses, Now: func() time.Time { return sentAt }, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})}),
 				Agent:    agent{err: tc.wakeErr},
-				Now:      func() time.Time { return now },
+				Now:      func() time.Time { return failedAt },
 			})
-			sent, err := r.SendAnalysisChatMessage(callerCtx(t), &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"})
+			_, err := r.SendAnalysisChatMessage(callerCtx(t), &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,9 +80,6 @@ func TestSendAnalysisChatMessage_SessionState(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := tc.wantTime
-			if want.IsZero() {
-				want = sent.GetRecorded().AsTime()
-			}
 			if got.GetState() != tc.want || !got.GetSince().AsTime().Equal(want) {
 				t.Errorf("session = %v since %v, want %v since %v", got.GetState(), got.GetSince().AsTime(), tc.want, want)
 			}

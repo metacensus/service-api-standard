@@ -2,13 +2,13 @@
 
 Decisions with no single declaration to sit beside. Per-declaration detail is a comment beside the code; the [README](README.md) orients an operator.
 
-A route is added in the contract first, then given a store method here. One exception stands: `go/service` leaves `CreateAnalysis` at 503, with no runner to start, and wakes no agent after a member's message, so `internal/analysis` serves those two routes over `go/service`'s handlers, starting an Analysis on the stats workers and waking the spec's agent. A new `store.Store` method reaches this repo last: service-api-chain implements it before api declares it, and this repo implements it in the bump pull request that brings the api release carrying it ([metacensus/library-api#97](https://github.com/metacensus/library-api/issues/97)). Nothing here gates an api change.
+A route is added in the contract first, then given a store method here. One exception stands: `go/service` leaves `CreateAnalysis` at 503, with no runner to start, and wakes no agent after a member's message, so `internal/analysis` serves those two routes over `go/service`'s handlers, starting an Analysis on the stats workers and waking the spec's agent. A new `store.Store` method reaches this repo last: service-api-chain implements it before library-api declares it, and this repo implements it in the bump pull request that brings the library-api release carrying it ([metacensus/library-api#97](https://github.com/metacensus/library-api/issues/97)). Nothing here gates a library-api change.
 
 ## Storage: whole records, constraint columns
 
 Each record is stored whole as protojson (`go/contract.MarshalOptions`) in a `jsonb` column; only the fields a constraint needs are lifted into real columns. Two reasons:
 
-- **Reads return the record exactly as written** (api's `go/store`, "Verification is inherited"), down to the nanosecond. `timestamptz` keeps microseconds; the protojson string keeps all nine digits, and the conformance suite checks it.
+- **Reads return the record exactly as written** (library-api's `go/store`, "Verification is inherited"), down to the nanosecond. `timestamptz` keeps microseconds; the protojson string keeps all nine digits, and the conformance suite checks it.
 - **A field added to the contract needs no migration.** Only a new table, index or constraint does.
 
 Emails are compared byte-exact: folding case here would make this backend disagree with `service-api-chain`.
@@ -24,7 +24,7 @@ How tests here are isolated from each other:
 - **A template database**: migrations run once into it, and every database a test touches is cloned from it. `pgtest` owns the container; pick `Shared` or `Fresh` by its doc.
 - **Not a transaction per test**: every store method commits its own transaction, so a test cannot wrap it. **Not a schema per test**: it couples the code under test to `search_path` and re-runs migrations each time.
 
-For an assistant writing a new store test: prove a promise of api's `go/store` by adding it to `storetest` in `metacensus/library-api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
+For an assistant writing a new store test: prove a promise of library-api's `go/store` by adding it to `storetest` in `metacensus/library-api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
 
 ## Not yet
 
