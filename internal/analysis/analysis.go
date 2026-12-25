@@ -101,8 +101,8 @@ func (r *Routes) SendAnalysisChatMessage(ctx context.Context, req *v1.AnalysisCh
 }
 
 // wake tells the spec's agent of the stored message. The message stands
-// whether or not it hears: a failure is logged, and the send answers as
-// stored.
+// whether or not it hears: a failure is logged and recorded on the spec's
+// session as Failed, and the send answers as stored.
 func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, record *v1.AnalysisChatMessage) {
 	if r.cfg.Agent == nil {
 		return
@@ -115,6 +115,12 @@ func (r *Routes) wake(ctx context.Context, sandbox v1.AnalysisSandbox_Kind, reco
 			slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
 			slog.Uint64("seq", uint64(record.GetSeq())),
 			slog.String("error", err.Error()))
+		if ferr := r.cfg.Analyses.FailAnalysisSession(ctx, record.GetTopicId(), record.GetAnalysisSpecId(), r.cfg.Now()); ferr != nil {
+			r.cfg.Logger.Warn("the spec's session was not marked failed",
+				slog.String("event", "analysis_session_unfailed"),
+				slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
+				slog.String("error", ferr.Error()))
+		}
 	}
 }
 
