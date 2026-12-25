@@ -550,7 +550,7 @@ func TestWorkerAdmission(t *testing.T) {
 
 	t.Run("success - the worker's reply is the agent's", func(t *testing.T) {
 		var reply v1.AnalysisChatMessage
-		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisChatMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), Text: "two studies pool"}, http.StatusOK, &reply)
+		call(t, ts, specPath+"/reply", workerToken, &v1.AnalysisChatMessageReplyRequest{TopicId: held.GetId(), AnalysisSpecId: spec.GetId(), InReplyTo: 1, Text: "two studies pool"}, http.StatusOK, &reply)
 		if reply.GetSeq() != 2 || reply.GetRole() != v1.AnalysisChatMessage_Agent || reply.GetUserId() != "" {
 			t.Errorf("reply = %v, want seq 2 from the agent, naming no user", &reply)
 		}
@@ -665,7 +665,11 @@ type runWorld struct {
 func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	t.Helper()
 	pool := pgtest.Fresh(t)
-	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	institution, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid")
 	var analysisBinding, runChatBinding *worker.Binding
 	if analysis {
 		analysisBinding = analysisWorker(cfg.Analyses.(worker.Scope))
@@ -692,17 +696,26 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 
 	w := &runWorld{ts: ts, cfg: cfg, token: session.GetToken(), userID: self.GetId(), topicID: held.GetId(),
 		runID: store.NewID(store.RunID), paperID: store.NewID(store.PaperID), cell: &v1.AnalysisCell{RowId: "batch/1", Field: "label"}}
-	// The run is finished: its seal is held, and so is its run-wide review set.
 	ctx := t.Context()
-	if err := cfg.Runs.CreateRun(ctx, &v1.Run{Id: w.runID, TopicId: w.topicID, Seal: &v1.Seal{},
-		Papers: []*v1.RunPaper{{PaperId: w.paperID, Outcome: v1.RunPaper_Extracted}}}); err != nil {
+	run := &v1.Run{Id: w.runID, TopicId: w.topicID, Papers: []*v1.RunPaper{{PaperId: w.paperID, Outcome: v1.RunPaper_Extracted}}}
+	if err := cfg.Runs.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.Runs.CreateResult(ctx, &v1.Result{Id: store.NewID(store.ResultID), TopicId: w.topicID, RunId: w.runID, PaperId: w.paperID,
-		Rows: []*v1.ResultRow{{Entity: "batch", Key: w.cell.GetRowId(), Cells: []*v1.ResultCell{{Field: w.cell.GetField()}}}}}); err != nil {
+	result := &v1.Result{Id: store.NewID(store.ResultID), TopicId: w.topicID, RunId: w.runID, PaperId: w.paperID,
+		Rows: []*v1.ResultRow{{Entity: "batch", Key: w.cell.GetRowId(), Cells: []*v1.ResultCell{{Field: w.cell.GetField()}}}}}
+	if err := cfg.Runs.CreateResult(ctx, result); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO run_review_sets (id, run_id, paper_id, record) VALUES ($1, $2, '', '{}')`, store.NewID(store.ReviewSetID), w.runID); err != nil {
+	runWide := &v1.ReviewSet{Id: store.NewID(store.ReviewSetID), TopicId: w.topicID, RunId: w.runID}
+	set, err := store.RunSealSet(run, []*v1.Result{result}, nil, []*v1.ReviewSet{runWide})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal, err := signing.Seal(institution, rpID, set, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Runs.CompleteRun(ctx, runWide, seal); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -743,7 +756,7 @@ func TestRunChat_AgentAlone(t *testing.T) {
 	if len(listed.GetItems()) != 1 {
 		t.Errorf("the agent listed %v, want the member's message", &listed)
 	}
-	call(t, w.ts, w.path("/reply"), runChatToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "Because."}, http.StatusOK, nil)
+	call(t, w.ts, w.path("/reply"), runChatToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, InReplyTo: 1, Text: "Because."}, http.StatusOK, nil)
 	call(t, w.ts, w.path("/reply"), workerToken, &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "posing"}, http.StatusUnauthorized, nil)
 }
 
@@ -769,7 +782,7 @@ func TestRunChat_RoundTrip(t *testing.T) {
 	}
 
 	proposal := &v1.RunChatMessage_Proposal{Removed: []*v1.ApprovedRun_Removal{w.removal(v1.Provenance_Produced)}}
-	reply := &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, Text: "It studies another population.",
+	reply := &v1.RunChatMessageReplyRequest{TopicId: w.topicID, RunId: w.runID, UserId: w.userID, InReplyTo: 1, Text: "It studies another population.",
 		Cites: []*v1.AnalysisCell{w.cell}, Proposal: proposal}
 	var replied v1.RunChatMessage
 	call(t, w.ts, w.path("/reply"), runChatToken, reply, http.StatusOK, &replied)

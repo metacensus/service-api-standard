@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
 )
@@ -45,7 +46,7 @@ type harness struct {
 func newHarness(t *testing.T, api Registrar) *harness {
 	t.Helper()
 	if api == nil {
-		api = service.New(service.Config{Store: &fakeStore{}})
+		api = service.New(service.Config{Store: &fakeStore{}, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
 	}
 
 	logs := &logBuffer{}

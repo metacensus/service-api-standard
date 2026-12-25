@@ -16,7 +16,6 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/doi"
 	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
@@ -173,18 +172,15 @@ func serviceConfig(pool *pgxpool.Pool, cfg *config.Config, pubmedBase, doiBase s
 		HTTPClient: &http.Client{Timeout: providerTimeout},
 		Wait:       rate.NewLimiter(doiRate, 1).Wait,
 	})
-	now, refreshTTL := time.Now, auth.DefaultRefreshTTL
+	now := time.Now
 	policy := signing.ParticipantPolicy(cfg.AllowedOrigins...)
 	return service.Config{
-		// Built here rather than defaulted by service.New, so the analysis
-		// routes mounted beside go/service's resolve the same sessions, and so
-		// every replica spends the same challenges; from
-		// the clock and lifetime go/service is given, so the two cannot
-		// diverge.
-		Sessions:        postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: refreshTTL}),
+		// Built here, not defaulted by service.New, so the analysis routes
+		// mounted beside go/service's resolve the same sessions and every
+		// replica spends the same challenges, on the clock go/service is given.
+		Sessions:        postgres.NewSessions(pool, postgres.SessionsConfig{Now: now}),
 		Challenges:      postgres.NewChallenges(pool, postgres.ChallengesConfig{Now: now}),
 		Now:             now,
-		RefreshTTL:      refreshTTL,
 		Store:           postgres.New(pool, policy, storeOptions(cfg)...),
 		Unsigned:        postgres.NewUnsigned(pool),
 		Files:           postgres.NewFiles(pool),

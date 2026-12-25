@@ -164,7 +164,7 @@ func TestSendAnalysisChatMessage_WakesTheAgent(t *testing.T) {
 			r := New(Config{
 				Store:    fakeStore{},
 				Analyses: fa,
-				Handlers: service.New(service.Config{Store: fakeStore{}, Analyses: fa}),
+				Handlers: service.New(service.Config{Store: fakeStore{}, Analyses: fa, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})}),
 				Agent:    ag,
 				Logger:   slog.New(slog.NewJSONHandler(&logs, nil)),
 			})
@@ -205,13 +205,17 @@ func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision
 	confirmed := &v1.AnalysisConfirmation{Revision: revision}
 	plan := []*v1.AnalysisStep{{Step: "s1", Call: "pool"}}
 	pooled := &v1.AnalysisComparability{Studies: []*v1.AnalysisComparability_Study{{PaperId: "papr:a", RowId: "row-1"}}}
+	in := func(field string) *v1.AnalysisFilter {
+		return &v1.AnalysisFilter{Field: field, Operator: v1.AnalysisFilter_In, Values: []string{"v"}}
+	}
+	selection := &v1.AnalysisSelection{Outcome: in("outcome"), Exposure: in("exposure"), Comparator: in("comparator"), Measure: v1.AnalysisMeasure_OddsRatio}
 	specs := map[uint32]*v1.AnalysisSpec{
-		1: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan, Comparability: pooled},
-		2: {Confirmation: confirmed, Plan: plan, Comparability: pooled},
-		3: {Sandbox: v1.AnalysisSandbox_StatsPython, Plan: plan, Comparability: pooled},
-		4: {Sandbox: v1.AnalysisSandbox_StatsR, Confirmation: confirmed, Plan: plan, Comparability: pooled},
-		5: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Comparability: pooled},
-		6: {Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan},
+		1: {Selection: selection, Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan, Comparability: pooled},
+		2: {Selection: selection, Confirmation: confirmed, Plan: plan, Comparability: pooled},
+		3: {Selection: selection, Sandbox: v1.AnalysisSandbox_StatsPython, Plan: plan, Comparability: pooled},
+		4: {Selection: selection, Sandbox: v1.AnalysisSandbox_StatsR, Confirmation: confirmed, Plan: plan, Comparability: pooled},
+		5: {Selection: selection, Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Comparability: pooled},
+		6: {Selection: selection, Sandbox: v1.AnalysisSandbox_StatsPython, Confirmation: confirmed, Plan: plan},
 	}
 	held, ok := specs[revision]
 	if topic != topicID || spec != specID || !ok {

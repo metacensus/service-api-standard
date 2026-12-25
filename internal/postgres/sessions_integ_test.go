@@ -24,7 +24,6 @@ func TestSessions_Conformance(t *testing.T) {
 		Open: func(t *testing.T, now func() time.Time) auth.Sessions {
 			return postgres.NewSessions(pool, postgres.SessionsConfig{Now: now, RefreshTTL: sessionRefreshTTL})
 		},
-		RefreshTTL: sessionRefreshTTL,
 	})
 }
 

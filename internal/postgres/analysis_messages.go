@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/metacensus/library-api/go/contract"
@@ -61,6 +62,9 @@ func (a *Analyses) ReplyAnalysisChatMessage(ctx context.Context, record *v1.Anal
 		case !opened:
 			return store.NotRunner
 		}
+		if err := checkReplyTo(ctx, tx, `analysis_messages WHERE spec_id = $1`, record.GetInReplyTo(), record.GetAnalysisSpecId()); err != nil {
+			return err
+		}
 		if p := record.GetProposal(); p != nil {
 			switch {
 			case p.GetBaseRevision() != latest:
@@ -71,6 +75,27 @@ func (a *Analyses) ReplyAnalysisChatMessage(ctx context.Context, record *v1.Anal
 		}
 		return appendMessage(ctx, tx, record)
 	}))
+}
+
+// checkReplyTo refuses a reply whose in_reply_to is no member message of the
+// conversation the from clause selects, or that already holds the agent's
+// reply. from is a constant SQL fragment ending in a WHERE clause over args, and
+// the caller holds the conversation's lock.
+func checkReplyTo(ctx context.Context, tx pgx.Tx, from string, inReplyTo uint32, args ...any) error {
+	var member, replied bool
+	err := tx.QueryRow(ctx, `SELECT
+		EXISTS (SELECT 1 FROM `+from+` AND seq = $`+strconv.Itoa(len(args)+1)+` AND record->>'role' = 'Member'),
+		EXISTS (SELECT 1 FROM `+from+` AND (record->>'inReplyTo')::bigint = $`+strconv.Itoa(len(args)+1)+`)`,
+		append(args, int64(inReplyTo))...).Scan(&member, &replied)
+	switch {
+	case err != nil:
+		return err
+	case !member:
+		return store.InvalidContent
+	case replied:
+		return store.AlreadyExists
+	}
+	return nil
 }
 
 func (a *Analyses) ListAnalysisChatMessages(ctx context.Context, topicID, specID string, after uint32) ([]*v1.AnalysisChatMessage, error) {
