@@ -31,7 +31,7 @@ type Option func(*Store)
 
 // EveryUserMember makes ListMembers and GetMember treat every enrolled user as a
 // member of every topic, ListMemberTopics included, joined when the topic was recorded. It is for staging
-// only, until membership is recorded (metacensus/library-api#132).
+// only, until membership is recorded (https://github.com/metacensus/library-api/issues/132).
 func EveryUserMember() Option { return func(s *Store) { s.everyUserMember = true } }
 
 var _ store.Store = (*Store)(nil)
@@ -649,6 +649,9 @@ func held(record proto.Message) (table, where string, args []any, err error) {
 	case *v1.PropSigned:
 		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
 		return "props", where, args, nil
+	case *v1.ProtocolRegistrationSigned:
+		where, args := keyed(r.GetId(), r.GetContent().GetTopicId())
+		return "protocol_registrations", where, args, nil
 	case *v1.VoteSigned:
 		if c := r.GetContent(); c != nil {
 			return "votes", "topic_id = $1 AND prop_id = $2 AND user_id = $3", []any{c.GetTopicId(), c.GetPropId(), c.GetUserId()}, nil
