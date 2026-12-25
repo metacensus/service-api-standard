@@ -170,6 +170,8 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 			}
 			reaches, err := b.reaches(r, rpc)
 			switch {
+			case errors.Is(err, errBadRevision):
+				server.WriteError(w, &server.Error{Status: http.StatusBadRequest, Code: "invalid_argument", Message: "revision is not a revision number"})
 			case err != nil:
 				a.fail(w, rpc, unavailable(err))
 			case !reaches:
@@ -248,6 +250,9 @@ func (au *audiences) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*[]string)(au))
 }
 
+// errBadRevision is a revision query that is not a number.
+var errBadRevision = errors.New("worker: malformed revision")
+
 // reaches reports whether the binding reaches rpc's record.
 func (b *Binding) reaches(r *http.Request, rpc string) (bool, error) {
 	if !b.Allowed[rpc] {
@@ -266,8 +271,13 @@ func (b *Binding) reaches(r *http.Request, rpc string) (bool, error) {
 		reach.RunID = r.PathValue("runId")
 	case "GetAnalysisSpec":
 		reach.SpecID = r.PathValue("analysisSpecId")
-		revision, _ := strconv.ParseUint(r.URL.Query().Get("revision"), 10, 32)
-		reach.Revision = uint32(revision)
+		if q := r.URL.Query().Get("revision"); q != "" {
+			revision, err := strconv.ParseUint(q, 10, 32)
+			if err != nil {
+				return false, errBadRevision
+			}
+			reach.Revision = uint32(revision)
+		}
 	default:
 		reach.SpecID = r.PathValue("analysisSpecId")
 	}

@@ -84,9 +84,11 @@ func (f *fakeReviews) CreateMethodology(_ context.Context, m *v1.Methodology) er
 
 func (f *fakeReviews) GetMethodology(context.Context, string) (*v1.Methodology, error) {
 	m := &v1.Methodology{}
-	raw, _ := files.ReadFile(datasets["dpyd"].file)
-	err := contract.Unmarshal(raw, m)
-	return m, err
+	raw, err := files.ReadFile(datasets["dpyd"].file)
+	if err != nil {
+		return nil, err
+	}
+	return m, contract.Unmarshal(raw, m)
 }
 
 func (f *fakeReviews) ListQuestions(context.Context, string) ([]*v1.Question, error) {

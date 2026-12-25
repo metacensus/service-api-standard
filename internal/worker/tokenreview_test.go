@@ -28,7 +28,9 @@ func TestTokenReview_Review(t *testing.T) {
 			var bearer string
 			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				bearer = r.Header.Get("Authorization")
-				_ = json.NewDecoder(r.Body).Decode(&got)
+				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+					t.Errorf("decode the review request: %v", err)
+				}
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":` + tc.review + `}`))
 			}))

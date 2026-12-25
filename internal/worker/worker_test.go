@@ -30,7 +30,7 @@ var now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 // jwt is a token whose payload carries claims, unsigned: the reviewer stands
 // in for the signature's check, and sig tells its tokens apart.
 func jwt(claims map[string]any, sig string) string {
-	payload, _ := json.Marshal(claims)
+	payload, _ := json.Marshal(claims) //nolint:errcheck // a map of strings and numbers always marshals
 	return "h." + base64.RawURLEncoding.EncodeToString(payload) + "." + sig
 }
 
@@ -168,7 +168,7 @@ func TestAdmission_Middleware(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			var failure struct{ Code string }
-			_ = json.Unmarshal(rec.Body.Bytes(), &failure)
+			_ = json.Unmarshal(rec.Body.Bytes(), &failure) //nolint:errcheck // a case with no error body leaves Code empty, which the case compares
 			if rec.Code != tc.status || failure.Code != tc.code || caller != tc.caller {
 				t.Errorf("= %d %q as %q, want %d %q as %q", rec.Code, failure.Code, caller, tc.status, tc.code, tc.caller)
 			}
@@ -197,6 +197,8 @@ func TestAdmission_AnalysisBinding(t *testing.T) {
 		{"success - a result of its revision's run", "GetResult", run, "", http.StatusOK},
 		{"success - its post", "UpdateAnalysis", analysis("running"), "", http.StatusOK},
 		{"success - its post once finished, for go/service to refuse", "UpdateAnalysis", analysis("finished"), "", http.StatusOK},
+		{"error - its spec at a malformed revision", "GetAnalysisSpec", bound, "?revision=x", http.StatusBadRequest},
+		{"success - its spec with an empty revision reads as none, which it does not reach", "GetAnalysisSpec", bound, "?revision=", http.StatusForbidden},
 		{"error - its spec at another revision", "GetAnalysisSpec", bound, "?revision=1", http.StatusForbidden},
 		{"error - its spec at its latest", "GetAnalysisSpec", bound, "", http.StatusForbidden},
 		{"error - its spec's conversation", "ListAnalysisChatMessages", bound, "", http.StatusForbidden},

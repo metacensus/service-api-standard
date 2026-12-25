@@ -261,7 +261,10 @@ func TestServiceConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		got, _ := io.ReadAll(resp.Body)
+		got, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) || resp.Header.Get("Content-Type") != "application/pdf" {
 			t.Errorf("GET file = %d %q (%s), want the PDF back", resp.StatusCode, got, resp.Header.Get("Content-Type"))
 		}
@@ -291,7 +294,10 @@ func TestServiceConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetObject at the hash's key: %v", err)
 		}
-		held, _ := io.ReadAll(obj.Body)
+		held, err := io.ReadAll(obj.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		_ = obj.Body.Close()
 		if !bytes.Equal(held, pdf) {
 			t.Errorf("object = %q, want the PDF", held)
@@ -311,7 +317,10 @@ func TestServiceConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		got, _ := io.ReadAll(resp.Body)
+		got, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if resp.StatusCode != http.StatusOK || !bytes.Equal(got, pdf) {
 			t.Errorf("GET file = %d %q, want the PDF back from the bucket", resp.StatusCode, got)
 		}
@@ -390,7 +399,10 @@ func TestServiceConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		got, _ := io.ReadAll(resp.Body)
+		got, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(got), "invalid_content") || !strings.Contains(string(got), "run_id") {
 			t.Errorf("status %d, body %s, want 422 invalid_content naming run_id", resp.StatusCode, got)
 		}
@@ -473,7 +485,7 @@ const (
 // projected is a worker's projected token for audience, unsigned: a reviewer
 // stands in for the signature's check.
 func projected(identity, audience string) string {
-	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": identity, "exp": time.Now().Add(time.Hour).Unix()})
+	claims, _ := json.Marshal(map[string]any{"aud": []string{audience}, "sub": identity, "exp": time.Now().Add(time.Hour).Unix()}) //nolint:errcheck // a map of strings and numbers always marshals
 	return "h." + base64.RawURLEncoding.EncodeToString(claims) + ".s"
 }
 

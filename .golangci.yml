@@ -11,17 +11,30 @@ linters:
     - errcheck
     - ineffassign
     - misspell
+    - nolintlint
     - staticcheck
     - unused
     - gosec
   settings:
     errcheck:
+      check-blank: true
       # A failed Close on a read path or in a defer has no one to tell.
       exclude-functions:
+        # A response writer's failed write has no one to tell: the client is gone.
+        - (net/http.ResponseWriter).Write
+        - io.WriteString
+        # Rollback after Commit, in a defer, answers ErrTxClosed; before one, the
+        # error that returned already carries the reason.
+        - (github.com/jackc/pgx/v5.Tx).Rollback
+        # Close after a failed Shutdown has only the Shutdown error to report.
+        - (*net/http.Server).Close
         - (io.Closer).Close
         - (*github.com/jackc/pgx/v5.Conn).Close
         - (net.Listener).Close
         - (github.com/jackc/pgx/v5.Rows).Close
+    nolintlint:
+      require-explanation: true
+      require-specific: true
   exclusions:
     rules:
       # Tests request URLs they built themselves.
