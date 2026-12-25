@@ -2,7 +2,7 @@
 
 Decisions with no single declaration to sit beside. Per-declaration detail is a comment beside the code; the [README](README.md) orients an operator.
 
-A route is added in the contract first, then given a store method here. One exception stands: `go/service` leaves `CreateAnalysis` at 503, with no runner to start, and wakes no agent after a member's message, so `internal/analysis` serves those two routes over `go/service`'s handlers, starting an Analysis on the stats workers and waking the spec's agent. A new `store.Store` method is implemented here first, as in service-api-chain, before library-api declares it: write it against the unmerged library-api with `go mod edit -replace github.com/metacensus/library-api=<your library-api checkout>`, locally, prove it with `make api-check`, the build, unit tests and every `storetest` harness, then merge it here; a method `store.Store` does not declare yet is harmless. Pull requests here run `make api-check` against library-api's `main`.
+A route is added in the contract first, then given a store method here. One exception stands: `go/service` leaves `CreateAnalysis` at 503, with no runner to start, and wakes no agent after a member's message, so `internal/analysis` serves those two routes over `go/service`'s handlers, starting an Analysis on the stats workers and waking the spec's agent. `SendRunChatMessage` is served the same way by `internal/runchat`, mounted through `analysis.Mount`, which wakes the run chat agent and sweeps for the messages it has not answered. A new `store.Store` method is implemented here first, as in service-api-chain, before library-api declares it: write it against the unmerged library-api with `go mod edit -replace github.com/metacensus/library-api=<your library-api checkout>`, locally, prove it with `make api-check`, the build, unit tests and every `storetest` harness, then merge it here; a method `store.Store` does not declare yet is harmless. Pull requests here run `make api-check` against library-api's `main`.
 
 ## Storage: whole records, constraint columns
 
@@ -15,7 +15,7 @@ Emails are compared byte-exact: folding case here would make this backend disagr
 
 ## Sessions live in Valkey
 
-Postgres holds records; Valkey holds what expires: sessions, login challenges, rate counts and the pacing of PubMed and doi.org, through library-api's `go/valkey`, so no replica holds state another needs. A wipe of Valkey signs everyone out and restarts every count, and loses nothing else. Sessions and challenges fail closed: while Valkey cannot answer, a request behind a session answers 503, never a 401, and a request needing no session is served. Pacing falls back to each replica's share of the rate, `cmd/service`'s `pace`.
+Postgres holds records; Valkey holds what expires: sessions, login challenges, rate counts and the pacing of PubMed and doi.org, through library-api's `go/valkey`, so no replica holds state another needs. A key revocation ends every session of its account through `go/valkey`'s `RevokeCaller`. A wipe of Valkey signs everyone out and restarts every count, and loses nothing else. Sessions and challenges fail closed: while Valkey cannot answer, a request behind a session answers 503, never a 401, and a request needing no session is served. Pacing falls back to each replica's share of the rate, `cmd/service`'s `pace`.
 
 ## Migrations
 

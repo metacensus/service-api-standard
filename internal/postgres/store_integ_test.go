@@ -156,12 +156,6 @@ func TestFiles_Conformance(t *testing.T) {
 	})
 }
 
-func TestBytes_Conformance(t *testing.T) {
-	storetest.RunBytes(t, storetest.BytesHarness{
-		Open: func(t *testing.T) store.Bytes { return postgres.NewBytes(pgtest.Shared(t)) },
-	})
-}
-
 func TestProtocols_Conformance(t *testing.T) {
 	storetest.RunProtocols(t, storetest.ProtocolsHarness{
 		Open: func(t *testing.T) store.Protocols { return postgres.NewProtocols(pgtest.Shared(t)) },

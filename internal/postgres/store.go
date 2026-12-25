@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,30 +77,38 @@ func (s *Store) CreateUser(ctx context.Context, record *v1.UserSigned, publicKey
 }
 
 // enrolledKey resolves keyID to its owner and public key, as store.NotFound
-// unless the key is enrolled to a user not removed (removal frees the email).
-// Authenticate and write both resolve through it.
-// A write passes lock, so a removal waits for the write's transaction.
-func enrolledKey(ctx context.Context, q queryer, keyID, lock string) (owner, publicKey string, err error) {
-	err = q.QueryRow(ctx, `SELECT k.user_id, k.public_key FROM user_keys k JOIN users u ON u.id = k.user_id
-		WHERE k.key_id = $1 AND u.email IS NOT NULL `+lock, keyID).Scan(&owner, &publicKey)
-	return owner, publicKey, err
+// unless the key is enrolled to a user not removed (removal frees the email),
+// and says whether it is revoked. Authenticate and write both resolve through
+// it. A write passes lock, so a removal or a revocation waits for the write's
+// transaction, and a write waits for theirs. Revocation is read in a statement
+// of its own, after lock is taken, so it sees one committed while it waited.
+func enrolledKey(ctx context.Context, q queryer, keyID, lock string) (owner, publicKey string, revoked bool, err error) {
+	if err := q.QueryRow(ctx, `SELECT k.user_id, k.public_key FROM user_keys k JOIN users u ON u.id = k.user_id
+		WHERE k.key_id = $1 AND u.email IS NOT NULL `+lock, keyID).Scan(&owner, &publicKey); err != nil {
+		return "", "", false, err
+	}
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM revoked_keys WHERE key_id = $1)`, keyID).Scan(&revoked)
+	return owner, publicKey, revoked, err
 }
 
 // Authenticate resolves each key id as write does, verifies the assertion
 // under the first enrolled one, and returns its owner. UnknownKey if none is
-// enrolled; Unauthenticated if keyIDs is empty or the assertion does not
-// stand.
+// enrolled; Unauthenticated if keyIDs is empty, the enrolled key is revoked,
+// or the assertion does not stand.
 func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []byte, assertion *v1.Signature_Assertion) (string, error) {
 	if len(keyIDs) == 0 {
 		return "", store.Unauthenticated
 	}
 	for _, keyID := range keyIDs {
-		owner, publicKey, err := enrolledKey(ctx, s.pool, keyID, "")
+		owner, publicKey, revoked, err := enrolledKey(ctx, s.pool, keyID, "")
 		if kindOf(err) == store.NotFound {
 			continue
 		}
 		if err != nil {
 			return "", fail("Authenticate", err)
+		}
+		if revoked {
+			return "", store.Unauthenticated
 		}
 		pub, err := signing.DecodePublicKey(publicKey)
 		if err != nil {
@@ -143,6 +152,78 @@ func (s *Store) EnrollKey(ctx context.Context, callerID string, record *v1.KeySi
 func (s *Store) ListKeys(ctx context.Context, userID string) ([]*v1.KeySigned, error) {
 	return signedMany(ctx, s, "ListKeys", func() *v1.KeySigned { return &v1.KeySigned{} },
 		`SELECT record FROM enrolled_keys WHERE user_id = $1 ORDER BY seq`, userID)
+}
+
+// CreateKeyRevocation stores record and revokes the keys it names in one
+// transaction. The account's keys are locked first, in key order, so of two
+// revocations of one account the second waits for the first and its floor
+// counts what the first revoked, and a write signed by one of those keys waits
+// for the revocation, then refuses it.
+func (s *Store) CreateKeyRevocation(ctx context.Context, callerID string, record *v1.KeyRevocationSigned) error {
+	const op = "CreateKeyRevocation"
+	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT key_id FROM user_keys WHERE user_id = $1 ORDER BY key_id FOR UPDATE`, callerID)
+		if err != nil {
+			return err
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		doc, err := authorize(ctx, tx, s, op, callerID, record)
+		if err != nil {
+			return err
+		}
+		if _, err := store.ParseID(store.KeyRevocationID, record.GetId()); err != nil {
+			return err
+		}
+		named := record.GetContent().GetKeyIds()
+		if len(named) == 0 || record.GetContent().GetUserId() != callerID {
+			return store.InvalidContent
+		}
+		for i, keyID := range named {
+			if slices.Contains(named[:i], keyID) || !slices.Contains(held, keyID) {
+				return store.InvalidContent
+			}
+		}
+		// Read after the lock, so it holds every revocation stored before it.
+		rows, err = tx.Query(ctx, `SELECT key_id FROM revoked_keys WHERE key_id = ANY($1)`, held)
+		if err != nil {
+			return err
+		}
+		revoked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		live := 0
+		for _, keyID := range held {
+			if !slices.Contains(revoked, keyID) && !slices.Contains(named, keyID) {
+				live++
+			}
+		}
+		if live < 2 {
+			return store.InvalidContent
+		}
+		for _, keyID := range named {
+			if slices.Contains(revoked, keyID) {
+				return store.AlreadyExists
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO key_revocations (id, user_id, record) VALUES ($1, $2, $3)`,
+			record.GetId(), callerID, doc); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO revoked_keys (key_id, revocation_id, recorded)
+			SELECT key_id, $2, $3 FROM unnest($1::text[]) AS key_id`,
+			named, record.GetId(), record.GetRecorded().AsTime())
+		return err
+	}))
+}
+
+// ListKeyRevocations returns userID's revocations, oldest first.
+func (s *Store) ListKeyRevocations(ctx context.Context, userID string) ([]*v1.KeyRevocationSigned, error) {
+	return signedMany(ctx, s, "ListKeyRevocations", func() *v1.KeyRevocationSigned { return &v1.KeyRevocationSigned{} },
+		`SELECT record FROM key_revocations WHERE user_id = $1 ORDER BY seq`, userID)
 }
 
 func (s *Store) GetUser(ctx context.Context, id string) (*v1.UserSigned, error) {
@@ -323,26 +404,32 @@ type signed[C proto.Message] interface {
 // write runs fn with the marshalled record once the signature is callerID's and stands.
 func write[C proto.Message](ctx context.Context, s *Store, op, callerID string, record signed[C], fn func(tx pgx.Tx, doc []byte) error) error {
 	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		owner, publicKey, err := enrolledKey(ctx, tx, record.GetUserSignature().GetKeyId(), "FOR SHARE OF u")
-		if kindOf(err) == store.NotFound || (err == nil && owner != callerID) {
-			return store.Unauthenticated
-		}
-		if err != nil {
-			return err
-		}
-		pub, err := signing.DecodePublicKey(publicKey)
-		if err != nil {
-			return err
-		}
-		if err := verify(s, op, pub, record); err != nil {
-			return err
-		}
-		doc, err := contract.Marshal(record)
+		doc, err := authorize(ctx, tx, s, op, callerID, record)
 		if err != nil {
 			return err
 		}
 		return fn(tx, doc)
 	}))
+}
+
+// authorize holds record's signature to a live key of callerID's account, as
+// store.Store states, within tx, and returns the record marshalled.
+func authorize[C proto.Message](ctx context.Context, tx pgx.Tx, s *Store, op, callerID string, record signed[C]) ([]byte, error) {
+	owner, publicKey, revoked, err := enrolledKey(ctx, tx, record.GetUserSignature().GetKeyId(), "FOR SHARE OF u, k")
+	if kindOf(err) == store.NotFound || (err == nil && (owner != callerID || revoked)) {
+		return nil, store.Unauthenticated
+	}
+	if err != nil {
+		return nil, err
+	}
+	pub, err := signing.DecodePublicKey(publicKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := verify(s, op, pub, record); err != nil {
+		return nil, err
+	}
+	return contract.Marshal(record)
 }
 
 // verify holds record's user signature to pub, then to the window around its
@@ -648,6 +735,8 @@ func held(record proto.Message) (table, where string, args []any, err error) {
 		return "users", "id = $1", []any{r.GetId()}, nil
 	case *v1.KeySigned:
 		return "enrolled_keys", "id = $1", []any{r.GetId()}, nil
+	case *v1.KeyRevocationSigned:
+		return "key_revocations", "id = $1", []any{r.GetId()}, nil
 	case *v1.TopicSigned:
 		return "topics", "id = $1", []any{r.GetId()}, nil
 	case *v1.PropSigned:

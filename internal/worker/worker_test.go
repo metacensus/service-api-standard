@@ -246,6 +246,43 @@ func TestSessions_ResolvesOnlyTheAdmittedToken(t *testing.T) {
 	}
 }
 
+func TestWithWorker_KeepsAccountSessions(t *testing.T) {
+	tests := []struct {
+		name    string
+		wrapped auth.Sessions
+		account bool
+	}{
+		{name: "success - over an AccountSessions", wrapped: auth.NewMemorySessions(), account: true},
+		{name: "success - over a Sessions alone", wrapped: Sessions{auth.NewMemorySessions()}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := WithWorker(tt.wrapped)
+			ctx := context.WithValue(t.Context(), ctxKey{}, admitted{token: workerToken, identity: identity})
+			if got, err := s.Resolve(ctx, workerToken); err != nil || got != identity {
+				t.Errorf("the admitted token = %q, %v, want %q", got, err, identity)
+			}
+			account, ok := s.(auth.AccountSessions)
+			if ok != tt.account {
+				t.Fatalf("an auth.AccountSessions = %t, want %t", ok, tt.account)
+			}
+			if !ok {
+				return
+			}
+			tok, err := tt.wrapped.Issue(t.Context(), "ada")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := account.RevokeCaller(t.Context(), "ada"); err != nil {
+				t.Fatalf("RevokeCaller: %v", err)
+			}
+			if _, err := s.Resolve(t.Context(), tok.Access); err == nil {
+				t.Error("a member's token resolved after RevokeCaller")
+			}
+		})
+	}
+}
+
 // topics holds one topic, and no member.
 type topics struct{ store.Store }
 

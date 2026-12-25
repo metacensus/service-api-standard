@@ -165,3 +165,33 @@ func TestDial_NeedsNoConnection(t *testing.T) {
 	}
 	s.Close()
 }
+
+func TestRunChat_Wake(t *testing.T) {
+	record := &v1.RunChatMessage{TopicId: "topc:1", RunId: "run:1", UserId: "user:1", Seq: 3, Text: "why?"}
+	conversation := &v1.RunChatMessageListRequest{TopicId: "topc:1", RunId: "run:1", UserId: "user:1"}
+	cases := []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"success - the member's conversation", nil, false},
+		{"error - Temporal refuses", errors.New("unavailable"), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeClient{err: tc.err}
+			err := (&Workers{Client: st, TaskQueue: "stats"}).RunChat("run-chat").Wake(t.Context(), record)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Wake = %v, want error %v", err, tc.wantErr)
+			}
+			if st.id != "run-chat/topc:1/run:1/user:1" || st.options.ID != st.id || st.options.TaskQueue != "run-chat" || st.workflow != "ConverseRun" || st.signal != "message" {
+				t.Errorf("call = %s %+v %s %s, want the member's conversation on run-chat", st.id, st.options, st.workflow, st.signal)
+			}
+			after := proto.Clone(conversation).(*v1.RunChatMessageListRequest)
+			after.After = 2
+			if !proto.Equal(st.signalArg.(proto.Message), after) || !proto.Equal(st.input.(proto.Message), conversation) {
+				t.Errorf("signal %v, input %v, want %v and %v", st.signalArg, st.input, after, conversation)
+			}
+		})
+	}
+}

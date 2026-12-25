@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/metacensus/library-api/go/auth"
+	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/service"
@@ -101,6 +103,58 @@ func TestMount_LogsTheErrorBehindEach5xx(t *testing.T) {
 			}
 			if strings.Contains(string(line), marker) {
 				t.Errorf("line carries the request body: %s", line)
+			}
+		})
+	}
+}
+
+// runChat records the sends it serves.
+type runChat struct {
+	apiserver.UnimplementedRunChatRoutes
+	sent []string
+}
+
+func (r *runChat) SendRunChatMessage(_ context.Context, req *v1.RunChatMessageSendRequest) (*v1.RunChatMessage, error) {
+	r.sent = append(r.sent, req.GetText())
+	return &v1.RunChatMessage{Text: req.GetText()}, nil
+}
+
+// Mount serves SendRunChatMessage from RunChat when it is set, and go/service's
+// otherwise; every other run chat route stays go/service's.
+func TestMount_ServesSendRunChatMessage(t *testing.T) {
+	send := routes.Prefix + "/topic/" + topicID + "/run/run-1/message"
+	tests := []struct {
+		name       string
+		runChat    *runChat
+		wantServed bool
+	}{
+		{"success - RunChat serves the send", &runChat{}, true},
+		{"success - go/service serves the send without RunChat", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sessions := auth.NewMemorySessions()
+			handlers := service.New(service.Config{Store: fakeStore{}, Analyses: &fakeAnalyses{}, Sessions: sessions, Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
+			mount := Mount{Handlers: handlers, Sessions: sessions, Routes: New(Config{Store: fakeStore{}, Analyses: &analyses{}, Handlers: handlers})}
+			if tt.runChat != nil {
+				mount.RunChat = tt.runChat
+			}
+			mux := http.NewServeMux()
+			mount.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
+			tok, err := sessions.Issue(t.Context(), member)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, send, strings.NewReader(`{"text":"why?"}`))
+			req.Header.Set("Authorization", "Bearer "+tok.Access)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			served := tt.runChat != nil && len(tt.runChat.sent) == 1
+			if served != tt.wantServed {
+				t.Errorf("served by RunChat = %v, want %v (status %d: %s)", served, tt.wantServed, rec.Code, rec.Body.String())
+			}
+			if tt.wantServed && rec.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", rec.Code)
 			}
 		})
 	}
