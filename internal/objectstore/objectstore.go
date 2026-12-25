@@ -29,14 +29,16 @@ const (
 	// Grace is how long an object stays unnamed before the sweep may delete
 	// it: longer than any upload takes from its put to its file's record.
 	Grace = 24 * time.Hour
-	// SweepInterval is how often Sweeper.Run sweeps.
-	SweepInterval = time.Hour
+	// sweepInterval is how often Sweeper.Run sweeps.
+	sweepInterval = time.Hour
 	// callTimeout bounds each S3 call made while a put row is locked, so a
 	// hung call cannot hold the lock.
 	callTimeout = time.Minute
 	// putAttempts is how many times PutBytes writes while S3 answers
 	// ConditionalRequestConflict, a concurrent write of the same key.
 	putAttempts = 3
+	// putRetryWait is the pause between those attempts.
+	putRetryWait = 50 * time.Millisecond
 )
 
 // Objects is the part of the S3 client Bytes calls.
@@ -65,16 +67,21 @@ func New(pool *pgxpool.Pool, objects Objects, bucket string, now func() time.Tim
 	return &Bytes{pool: pool, objects: objects, bucket: bucket, now: now}
 }
 
-// PutBytes records the put, then writes the object only if the address holds
-// none; the bucket refuses any write without If-None-Match. The record waits
-// on a sweep deleting the address, so the write lands after its delete.
+// PutBytes records the put, then writes the object if the address holds none.
 func (b *Bytes) PutBytes(ctx context.Context, sha256 string, body []byte) error {
 	if _, err := b.pool.Exec(ctx, `INSERT INTO publication_file_puts (sha256, put_at) VALUES ($1, $2)
 		ON CONFLICT (sha256) DO UPDATE SET put_at = EXCLUDED.put_at`, sha256, b.now()); err != nil {
 		return fmt.Errorf("PutBytes: record the put: %w", err)
 	}
 	var err error
-	for range putAttempts {
+	for attempt := range putAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("PutBytes: %w", ctx.Err())
+			case <-time.After(putRetryWait):
+			}
+		}
 		_, err = b.objects.PutObject(ctx, &s3.PutObjectInput{
 			Bucket:      aws.String(b.bucket),
 			Key:         aws.String(prefix + sha256),
@@ -181,11 +188,9 @@ func (b *Bytes) dropNamed(ctx context.Context, candidates map[string]time.Time) 
 	return nil
 }
 
-// deleteUnless deletes the object at sha256 and its put row unless keep says
-// otherwise, in one transaction whose upsert of the row takes the lock FOR
-// UPDATE would, so a put of the address waits until the delete commits. A
-// missing row is made, put at modified, to be held. keep reads whether a
-// publication file names the address and when it was last put.
+// deleteUnless deletes the object at sha256 and its put row unless keep, given
+// whether a publication file names the address and when it was last put,
+// says to keep it. A missing row is made, put at modified.
 func (b *Bytes) deleteUnless(ctx context.Context, sha256 string, modified time.Time, keep func(named bool, putAt time.Time) bool) (bool, error) {
 	tx, err := b.pool.Begin(ctx)
 	if err != nil {
@@ -232,17 +237,17 @@ func errorCode(err error) string {
 	return ""
 }
 
-// Sweeper sweeps Bytes every SweepInterval, deleting the objects unnamed for
+// Sweeper sweeps Bytes every sweepInterval, deleting the objects unnamed for
 // longer than Grace by its clock.
 type Sweeper struct {
 	Bytes  *Bytes
 	Logger *slog.Logger
 }
 
-// Run sweeps at once, then every SweepInterval, until ctx ends. A failure is
+// Run sweeps at once, then every sweepInterval, until ctx ends. A failure is
 // logged, and the next sweep tries again.
 func (s *Sweeper) Run(ctx context.Context) {
-	ticker := time.NewTicker(SweepInterval)
+	ticker := time.NewTicker(sweepInterval)
 	defer ticker.Stop()
 	for {
 		deleted, err := s.Bytes.Sweep(ctx, s.Bytes.now().Add(-Grace))

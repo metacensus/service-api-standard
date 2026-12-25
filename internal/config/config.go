@@ -69,7 +69,7 @@ type Config struct {
 	TemporalNamespace string
 	StatsTaskQueue    string
 	// FilesBucket names the S3 bucket that holds uploaded files' bytes, in
-	// AWSRegion; empty holds them in Postgres.
+	// AWSRegion; empty serves no files.
 	FilesBucket string
 	AWSRegion   string
 	// InstitutionKey is MetaCensus's P-256 signing key, which seals a finished
