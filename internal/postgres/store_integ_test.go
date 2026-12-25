@@ -33,6 +33,7 @@ func TestStore_Conformance(t *testing.T) {
 			return postgres.NewUnsigned(pgtest.Shared(t))
 		},
 		Signatures: storetest.Hard,
+		UnknownKey: true,
 		Tamper:     tamper,
 		Alter:      alter,
 	})
@@ -193,7 +194,8 @@ func TestReviews_Conformance(t *testing.T) {
 
 func TestAnalyses_Conformance(t *testing.T) {
 	storetest.RunAnalyses(t, storetest.AnalysesHarness{
-		Open: func(t *testing.T) store.Analyses { return postgres.NewAnalyses(pgtest.Shared(t)) },
+		Open:       func(t *testing.T) store.Analyses { return postgres.NewAnalyses(pgtest.Shared(t)) },
+		Concurrent: true,
 	})
 }
 
@@ -276,8 +278,8 @@ func TestStore_RemovedUserFreesEmail(t *testing.T) {
 	if err := s.RemoveContent(ctx, first, removal); err != nil {
 		t.Fatalf("RemoveContent: %v", err)
 	}
-	if _, err := login(firstKey); store.KindOf(err) != store.Unauthenticated {
-		t.Errorf("Authenticate after removal = %v, want Unauthenticated", err)
+	if _, err := login(firstKey); store.KindOf(err) != store.UnknownKey {
+		t.Errorf("Authenticate after removal = %v, want UnknownKey", err)
 	}
 	second, secondKey := enroll()
 	if id, err := login(secondKey); err != nil || id != second.GetId() {

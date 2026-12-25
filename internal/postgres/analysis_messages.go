@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/metacensus/service-api-standard/internal/worker"
 )
@@ -25,7 +27,7 @@ func (a *Analyses) SendAnalysisChatMessage(ctx context.Context, record *v1.Analy
 		case err != nil:
 			return err
 		case opened:
-			return appendMessage(ctx, tx, record)
+			return appendAndRead(ctx, tx, record)
 		}
 		var doc []byte
 		if err := tx.QueryRow(ctx, `SELECT record FROM analysis_spec_revisions WHERE spec_id = $1 AND revision = $2`,
@@ -44,7 +46,7 @@ func (a *Analyses) SendAnalysisChatMessage(ctx context.Context, record *v1.Analy
 			record.GetAnalysisSpecId(), int32(sandbox)); err != nil {
 			return err
 		}
-		return appendMessage(ctx, tx, record)
+		return appendAndRead(ctx, tx, record)
 	}))
 }
 
@@ -73,7 +75,103 @@ func (a *Analyses) ReplyAnalysisChatMessage(ctx context.Context, record *v1.Anal
 				return store.SandboxChanged
 			}
 		}
-		return appendMessage(ctx, tx, record)
+		if err := appendMessage(ctx, tx, record); err != nil {
+			return err
+		}
+		answered, err := answered(ctx, tx, record.GetAnalysisSpecId())
+		if err != nil || !answered {
+			return err
+		}
+		return setSession(ctx, tx, record.GetAnalysisSpecId(), v1.AnalysisSession_Idle, record.GetRecorded())
+	}))
+}
+
+// appendAndRead stores a member's message and sets the session Reading since
+// its recorded, unless it already reads; the caller holds the spec's lock.
+func appendAndRead(ctx context.Context, tx pgx.Tx, record *v1.AnalysisChatMessage) error {
+	if err := appendMessage(ctx, tx, record); err != nil {
+		return err
+	}
+	state, _, err := sessionState(ctx, tx, record.GetAnalysisSpecId())
+	if err != nil || state == v1.AnalysisSession_Reading {
+		return err
+	}
+	return setSession(ctx, tx, record.GetAnalysisSpecId(), v1.AnalysisSession_Reading, record.GetRecorded())
+}
+
+// answered reports whether every member message of the spec has the agent's
+// reply; the caller holds the spec's lock.
+func answered(ctx context.Context, tx pgx.Tx, specID string) (bool, error) {
+	var open bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analysis_messages m WHERE m.spec_id = $1 AND m.record->>'role' = 'Member'
+		AND NOT EXISTS (SELECT 1 FROM analysis_messages r WHERE r.spec_id = m.spec_id AND (r.record->>'inReplyTo')::bigint = m.seq))`, specID).Scan(&open)
+	return !open, err
+}
+
+// sessionState is the state and since the spec's session stores, Unspecified
+// with since unset where it has none.
+func sessionState(ctx context.Context, q queryer, specID string) (v1.AnalysisSession_State, *timestamppb.Timestamp, error) {
+	var doc []byte
+	err := q.QueryRow(ctx, `SELECT state FROM analysis_sessions WHERE spec_id = $1`, specID).Scan(&doc)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && doc == nil) {
+		return v1.AnalysisSession_Unspecified, nil, nil
+	}
+	if err != nil {
+		return v1.AnalysisSession_Unspecified, nil, err
+	}
+	session := &v1.AnalysisSession{}
+	if err := decode(doc, session); err != nil {
+		return v1.AnalysisSession_Unspecified, nil, err
+	}
+	return session.GetState(), session.GetSince(), nil
+}
+
+// setSession stores the spec's session state since at; the session exists and
+// the caller holds the spec's lock.
+func setSession(ctx context.Context, tx pgx.Tx, specID string, state v1.AnalysisSession_State, since *timestamppb.Timestamp) error {
+	doc, err := contract.Marshal(&v1.AnalysisSession{State: state, Since: since})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE analysis_sessions SET state = $2 WHERE spec_id = $1`, specID, doc)
+	return err
+}
+
+func (a *Analyses) GetAnalysisSession(ctx context.Context, topicID, specID string) (*v1.AnalysisSession, error) {
+	const op = "GetAnalysisSession"
+	var held bool
+	if err := a.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analysis_specs WHERE topic_id = $1 AND id = $2)`, topicID, specID).Scan(&held); err != nil {
+		return nil, fail(op, err)
+	}
+	if !held {
+		return nil, store.NotFound
+	}
+	state, since, err := sessionState(ctx, a.pool, specID)
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	out := &v1.AnalysisSession{TopicId: topicID, AnalysisSpecId: specID, State: v1.AnalysisSession_Idle}
+	if state != v1.AnalysisSession_Unspecified {
+		out.State, out.Since = state, since
+	}
+	return out, nil
+}
+
+func (a *Analyses) FailAnalysisSession(ctx context.Context, topicID, specID string, at time.Time) error {
+	const op = "FailAnalysisSession"
+	return fail(op, pgx.BeginTxFunc(ctx, a.pool, writeTx, func(tx pgx.Tx) error {
+		if _, err := lockSpec(ctx, tx, topicID, specID); err != nil {
+			return err
+		}
+		done, err := answered(ctx, tx, specID)
+		if err != nil || done {
+			return err
+		}
+		state, _, err := sessionState(ctx, tx, specID)
+		if err != nil || state == v1.AnalysisSession_Failed {
+			return err
+		}
+		return setSession(ctx, tx, specID, v1.AnalysisSession_Failed, timestamppb.New(at))
 	}))
 }
 

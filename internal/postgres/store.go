@@ -86,9 +86,13 @@ func enrolledKey(ctx context.Context, q queryer, keyID, lock string) (owner, pub
 }
 
 // Authenticate resolves each key id as write does, verifies the assertion
-// under the first enrolled one, and returns its owner. Every refusal is bare
-// Unauthenticated, so a failure reveals nothing about which keys are enrolled.
+// under the first enrolled one, and returns its owner. UnknownKey if none is
+// enrolled; Unauthenticated if keyIDs is empty or the assertion does not
+// stand.
 func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []byte, assertion *v1.Signature_Assertion) (string, error) {
+	if len(keyIDs) == 0 {
+		return "", store.Unauthenticated
+	}
 	for _, keyID := range keyIDs {
 		owner, publicKey, err := enrolledKey(ctx, s.pool, keyID, "")
 		if kindOf(err) == store.NotFound {
@@ -106,7 +110,7 @@ func (s *Store) Authenticate(ctx context.Context, keyIDs []string, challenge []b
 		}
 		return owner, nil
 	}
-	return "", store.Unauthenticated
+	return "", store.UnknownKey
 }
 
 // EnrollKey binds the key record names to callerID's account in user_keys, where
