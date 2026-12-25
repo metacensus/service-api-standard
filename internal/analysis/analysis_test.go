@@ -58,7 +58,10 @@ type fakeAnalyses struct {
 	failErr error
 }
 
-func (f *fakeAnalyses) FailAnalysisSession(_ context.Context, _, spec string, _ time.Time) error {
+func (f *fakeAnalyses) FailAnalysisSession(ctx context.Context, _, spec string, _ time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.failed = append(f.failed, spec)
 	return f.failErr
 }
@@ -348,5 +351,34 @@ func TestCreateAnalysis(t *testing.T) {
 				t.Errorf("logged %s, want analysis_unstarted, with a post_error only when the post failed", logs.String())
 			}
 		})
+	}
+}
+
+// stalledAgent blocks until its ctx ends, as a Wake does when the workflow
+// engine is down, and returns why.
+type stalledAgent struct{}
+
+func (stalledAgent) Wake(ctx context.Context, _ v1.AnalysisSandbox_Kind, _ *v1.AnalysisChatMessage) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestSendAnalysisChatMessage_FailsTheSessionAfterATimedOutWake(t *testing.T) {
+	old := wakeTimeout
+	wakeTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { wakeTimeout = old })
+	fa := &fakeAnalyses{}
+	r := New(Config{
+		Store:    fakeStore{},
+		Analyses: fa,
+		Handlers: service.New(service.Config{Store: fakeStore{}, Analyses: fa, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})}),
+		Agent:    stalledAgent{},
+		Logger:   slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
+	})
+	if _, err := r.SendAnalysisChatMessage(as(t, member), &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID, Text: "why?"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fa.failed) != 1 {
+		t.Errorf("failed sessions = %v, want one recorded under a live ctx", fa.failed)
 	}
 }
