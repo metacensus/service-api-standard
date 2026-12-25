@@ -18,7 +18,8 @@ export GOWORK := off
 
 # Tools run at a pinned version rather than whatever is installed: a linter
 # built with an older Go refuses a newer module, and CI must agree with a laptop.
-GOLANGCI_LINT := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+GOLANGCI_VERSION := v2.14.0
+GOLANGCI_BIN     := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_VERSION)/golangci-lint
 
 help:
 	@awk -F' — ' '/^## /{ sub(/^## /, ""); printf "  make %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -41,7 +42,9 @@ test-race:
 
 ## test-adapter — the Postgres adapter suite against a container (needs Docker)
 test-adapter:
-	@# -p 1: no two test binaries race to start testcontainers' Ryuk reaper
+	@# The first pass compiles every test binary in parallel and runs nothing; the second
+	@# runs them at -p 1 so no two race to start testcontainers' Ryuk reaper.
+	go test -tags=integration -race -count=1 -run '^$$' ./...
 	go test -tags=integration -race -count=1 -p 1 -timeout 15m ./...
 
 ## test-artifact — the built image against Postgres (needs Docker; SERVICE_IMAGE skips the build)
@@ -69,9 +72,7 @@ fmt-check:
 
 ## vet — go vet, integration- and artifact-tagged code included
 vet:
-	go vet ./...
-	go vet -tags=integration ./...
-	go vet -tags=artifact ./...
+	go vet -tags=integration,artifact ./...
 
 ## tidy-check — fail if go mod tidy would change go.mod or go.sum
 tidy-check:
@@ -79,7 +80,8 @@ tidy-check:
 
 ## golangci — golangci-lint, from .golangci.yml
 golangci:
-	go run $(GOLANGCI_LINT) run ./...
+	@[ -x '$(GOLANGCI_BIN)' ] || GOBIN='$(dir $(GOLANGCI_BIN))' go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
+	'$(GOLANGCI_BIN)' run ./...
 
 ## lint — formatting, vet, module freshness and golangci-lint
 lint: fmt-check vet tidy-check golangci
