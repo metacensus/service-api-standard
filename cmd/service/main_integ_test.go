@@ -159,7 +159,7 @@ func TestServiceConfig(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig, CredentialId: testCredentialID, UserHandle: testUserHandle,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 
@@ -261,7 +261,7 @@ func TestServiceConfig(t *testing.T) {
 		bobInterp, bobSig := other.Sign(bob)
 		var bobSession v1.Session
 		call(t, ts, "/signup", "", &v1.SignUpRequest{
-			Content: bob, Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig,
+			Content: bob, Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig, CredentialId: testCredentialID + "Qg", UserHandle: testUserHandle + "Qg",
 		}, http.StatusOK, &bobSession)
 		var again v1.PublicationFile
 		upload(bobSession.GetToken(), "bobs copy.pdf", &again)
@@ -516,7 +516,7 @@ func TestWorkerAdmission(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig, CredentialId: testCredentialID, UserHandle: testUserHandle,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
@@ -676,7 +676,7 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig, CredentialId: testCredentialID, UserHandle: testUserHandle,
 	}, http.StatusOK, &session)
 	topic := &v1.Topic{Name: "Elections", Description: "voting reform"}
 	interp, sig = me.Sign(topic)
@@ -898,7 +898,7 @@ func TestServiceConfig_StoreDown(t *testing.T) {
 	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
 	interp, sig := me.Sign(user)
 	var session v1.Session
-	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig}, http.StatusOK, &session)
+	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig, CredentialId: testCredentialID, UserHandle: testUserHandle}, http.StatusOK, &session)
 	stop()
 
 	tests := []struct {
@@ -945,7 +945,7 @@ func TestServiceConfig_KeyRevocationEndsSessions(t *testing.T) {
 	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
 	interp, sig := me.Sign(user)
 	var signedUp v1.Session
-	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig}, http.StatusOK, &signedUp)
+	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig, CredentialId: testCredentialID, UserHandle: testUserHandle}, http.StatusOK, &signedUp)
 	var self v1.UserSigned
 	call(t, ts, "/self", signedUp.GetToken(), nil, http.StatusOK, &self)
 
@@ -1046,3 +1046,10 @@ func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
 		}
 	}
 }
+
+// A passkey's credential id and the account's user handle, base64url as
+// SignUpRequest carries them; the handle decodes to 1 to 64 bytes.
+const (
+	testCredentialID = "dGVzdC1jcmVkZW50aWFs"
+	testUserHandle   = "dGVzdC11c2VyLWhhbmRsZQ"
+)
