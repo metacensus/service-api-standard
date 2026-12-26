@@ -74,7 +74,7 @@ func TestRunSeal(t *testing.T) {
 	interp, sig := me.Sign(user)
 	var session v1.Session
 	call(t, ts, "/signup", "", &v1.SignUpRequest{
-		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig,
+		Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig, CredentialId: testCredentialID, UserHandle: testUserHandle,
 	}, http.StatusOK, &session)
 	token := session.GetToken()
 

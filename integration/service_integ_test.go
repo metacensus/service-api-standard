@@ -245,6 +245,8 @@ func signUp(t *testing.T, api *client, me *signtest.Participant) (user *v1.User,
 		Interpretation: interp,
 		PublicKey:      me.PublicKey,
 		UserSignature:  sig,
+		CredentialId:   testCredentialID,
+		UserHandle:     testUserHandle,
 	})
 	if err != nil {
 		t.Fatalf("marshal sign-up: %v", err)
@@ -441,3 +443,10 @@ func (c *client) call(method, path, token string, in, out proto.Message) {
 		c.t.Fatalf("decode %s %s: %v", method, path, err)
 	}
 }
+
+// A passkey's credential id and the account's user handle, base64url as
+// SignUpRequest carries them; the handle decodes to 1 to 64 bytes.
+const (
+	testCredentialID = "dGVzdC1jcmVkZW50aWFs"
+	testUserHandle   = "dGVzdC11c2VyLWhhbmRsZQ"
+)
