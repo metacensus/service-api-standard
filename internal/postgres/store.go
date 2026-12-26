@@ -46,8 +46,18 @@ func New(pool *pgxpool.Pool, policy signing.Policy, opts ...Option) *Store {
 	return s
 }
 
+// CreateUser is CreateAccount without a passkey credential or user handle.
 func (s *Store) CreateUser(ctx context.Context, record *v1.UserSigned, publicKey string) error {
-	const op = "CreateUser"
+	return s.createAccount(ctx, "CreateUser", record, publicKey, "", "")
+}
+
+// CreateAccount creates the user and binds its sign-up key, keeping the
+// passkey's credential id and the account's user handle for ListCredentials.
+func (s *Store) CreateAccount(ctx context.Context, record *v1.UserSigned, publicKey, credentialID, userHandle string) error {
+	return s.createAccount(ctx, "CreateAccount", record, publicKey, credentialID, userHandle)
+}
+
+func (s *Store) createAccount(ctx context.Context, op string, record *v1.UserSigned, publicKey, credentialID, userHandle string) error {
 	if _, err := store.ParseID(store.UserID, record.GetId()); err != nil {
 		return err
 	}
@@ -65,13 +75,13 @@ func (s *Store) CreateUser(ctx context.Context, record *v1.UserSigned, publicKey
 	}
 	return fail(op, pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO users (id, email, record) VALUES ($1, $2, $3)`,
-			record.GetId(), record.GetContent().GetEmail(), doc); err != nil {
+			`INSERT INTO users (id, email, record, user_handle) VALUES ($1, $2, $3, $4)`,
+			record.GetId(), record.GetContent().GetEmail(), doc, userHandle); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx,
-			`INSERT INTO user_keys (key_id, user_id, public_key) VALUES ($1, $2, $3)`,
-			keyID, record.GetId(), publicKey)
+			`INSERT INTO user_keys (key_id, user_id, public_key, credential_id) VALUES ($1, $2, $3, $4)`,
+			keyID, record.GetId(), publicKey, credentialID)
 		return err
 	}))
 }
@@ -138,8 +148,8 @@ func (s *Store) EnrollKey(ctx context.Context, callerID string, record *v1.KeySi
 		if err := signing.VerifyUser(pub, c, record.GetInterpretation(), possession, s.policy); err != nil {
 			return store.Errf(store.SignatureInvalid, "EnrollKey", err)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO user_keys (key_id, user_id, public_key) VALUES ($1, $2, $3)`,
-			keyID, callerID, c.GetPublicKey()); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO user_keys (key_id, user_id, public_key, credential_id) VALUES ($1, $2, $3, $4)`,
+			keyID, callerID, c.GetPublicKey(), c.GetCredentialId()); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO enrolled_keys (id, user_id, key_id, record) VALUES ($1, $2, $3, $4)`,
@@ -152,6 +162,37 @@ func (s *Store) EnrollKey(ctx context.Context, callerID string, record *v1.KeySi
 func (s *Store) ListKeys(ctx context.Context, userID string) ([]*v1.KeySigned, error) {
 	return signedMany(ctx, s, "ListKeys", func() *v1.KeySigned { return &v1.KeySigned{} },
 		`SELECT record FROM enrolled_keys WHERE user_id = $1 ORDER BY seq`, userID)
+}
+
+// ListCredentials returns the credential of each key userID's account holds
+// and has not revoked, the sign-up key's first, then the enrolled keys oldest
+// first, with the account's user handle. NotFound if no user has the id.
+func (s *Store) ListCredentials(ctx context.Context, userID string) (*v1.CredentialList, error) {
+	const op = "ListCredentials"
+	out := &v1.CredentialList{}
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT user_handle FROM users WHERE id = $1`, userID).Scan(&out.UserHandle); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT k.credential_id, k.key_id
+			FROM user_keys k
+			LEFT JOIN enrolled_keys e ON e.key_id = k.key_id
+			LEFT JOIN revoked_keys r ON r.key_id = k.key_id
+			WHERE k.user_id = $1 AND r.key_id IS NULL
+			ORDER BY e.seq NULLS FIRST`, userID)
+		if err != nil {
+			return err
+		}
+		out.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*v1.Credential, error) {
+			c := &v1.Credential{}
+			return c, row.Scan(&c.CredentialId, &c.KeyId)
+		})
+		return err
+	})
+	if err != nil {
+		return nil, fail(op, err)
+	}
+	return out, nil
 }
 
 // CreateKeyRevocation stores record and revokes the keys it names in one
