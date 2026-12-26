@@ -12,6 +12,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,6 +27,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/metacensus/library-api/go/auth"
 	contract "github.com/metacensus/library-api/go/contract"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server/routes"
@@ -40,6 +43,7 @@ import (
 	"github.com/metacensus/service-api-standard/internal/postgres/pgtest"
 	"github.com/metacensus/service-api-standard/internal/server"
 	"github.com/metacensus/service-api-standard/internal/signtest"
+	"github.com/metacensus/service-api-standard/internal/valkeytest"
 	"github.com/metacensus/service-api-standard/internal/worker"
 )
 
@@ -143,8 +147,8 @@ func TestServiceConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := pgtest.Fresh(t)
-	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
+	pool, sessions := pgtest.Fresh(t), valkeytest.Client(t)
+	cfg := serviceConfig(pool, sessions, &config.Config{AllowedOrigins: []string{origin}, NCBIAPIKey: "test-key", InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL, slog.New(slog.DiscardHandler))
 	client, bucket := s3test.Bucket(t)
 	filesBucket(&cfg, pool, &config.Config{FilesBucket: bucket}, client)
 	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
@@ -285,7 +289,7 @@ func TestServiceConfig(t *testing.T) {
 	})
 
 	t.Run("error - without a files bucket, the file routes answer 503", func(t *testing.T) {
-		unbucketed := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL)
+		unbucketed := serviceConfig(pool, sessions, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, fake.URL, doiFake.URL, slog.New(slog.DiscardHandler))
 		if unbucketed.Bytes != nil {
 			t.Fatalf("serviceConfig(...).Bytes = %v, want nil", unbucketed.Bytes)
 		}
@@ -502,7 +506,7 @@ func TestWorkerAdmission(t *testing.T) {
 		_, _ = io.WriteString(w, `{"esearchresult":{"idlist":["`+workPMID.GetValue()+`"]}}`)
 	}))
 	t.Cleanup(ncbi.Close)
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, ncbi.URL, "http://doi.invalid")
+	cfg := serviceConfig(pgtest.Fresh(t), valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}}, ncbi.URL, "http://doi.invalid", slog.New(slog.DiscardHandler))
 	rn := &runner{}
 	ts := httptest.NewServer(server.New(0, api(cfg, analysisWorker(cfg.Analyses.(worker.Scope)), nil, nil, rn, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
 	t.Cleanup(ts.Close)
@@ -656,7 +660,7 @@ func newRunWorld(t *testing.T, analysis, runChat bool) *runWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := serviceConfig(pool, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid")
+	cfg := serviceConfig(pool, valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
 	var analysisBinding, runChatBinding *worker.Binding
 	if analysis {
 		analysisBinding = analysisWorker(cfg.Analyses.(worker.Scope))
@@ -859,8 +863,186 @@ func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Messag
 }
 
 func TestServiceConfig_HoldsDeviceLinks(t *testing.T) {
-	cfg := serviceConfig(pgtest.Fresh(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid")
+	cfg := serviceConfig(pgtest.Fresh(t), valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
 	if cfg.DeviceLinks == nil {
 		t.Error("serviceConfig(...).DeviceLinks = nil, want the Postgres store")
+	}
+}
+
+// TestServiceConfigCarriesRateLimits: the limits' switch and the proxy hop
+// count reach the handlers, and every replica counts them in the store.
+func TestServiceConfigCarriesRateLimits(t *testing.T) {
+	cfg := serviceConfig(nil, valkeytest.Client(t), &config.Config{TrustedProxyHops: 1, RateLimitDisabled: true}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	if want := (service.RateLimits{Disabled: true, TrustedProxyHops: 1}); cfg.RateLimits != want {
+		t.Errorf("RateLimits = %+v, want %+v", cfg.RateLimits, want)
+	}
+	if cfg.Counters == nil {
+		t.Error("Counters = nil, want the store's")
+	}
+}
+
+// TestServiceConfig_StoreDown: sessions and challenges fail closed. With the
+// store down a request behind a session, and a login, answer 503, while a
+// request needing no session is served.
+func TestServiceConfig_StoreDown(t *testing.T) {
+	institution, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valkeyClient, stop := valkeytest.Outage(t)
+	cfg := serviceConfig(pgtest.Fresh(t), valkeyClient, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var session v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig}, http.StatusOK, &session)
+	stop()
+
+	tests := []struct {
+		name  string
+		path  string
+		token string
+		in    proto.Message
+		want  int
+	}{
+		{name: "error - a request behind a session", path: "/self", token: session.GetToken(), want: http.StatusServiceUnavailable},
+		{name: "error - a login challenge", path: "/login-challenge", in: &v1.LoginChallengeCreateRequest{}, want: http.StatusServiceUnavailable},
+		{name: "success - the institution's keys need no session", path: "/institution/key", want: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			call(t, ts, tt.path, tt.token, tt.in, tt.want, nil)
+		})
+	}
+	t.Run("success - the liveness probe", func(t *testing.T) {
+		resp, err := ts.Client().Get(ts.URL + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET /healthz = %d, want 200", resp.StatusCode)
+		}
+	})
+}
+
+// TestServiceConfig_KeyRevocationEndsSessions: a revocation through
+// CreateKeyRevocation ends every session of the account in Valkey, its
+// sign-up's and a later login's alike.
+func TestServiceConfig_KeyRevocationEndsSessions(t *testing.T) {
+	institution, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := serviceConfig(pgtest.Fresh(t), valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+
+	me := signtest.New(t, rpID, origin)
+	user := &v1.User{Name: "Ada", Email: "ada@wiring.invalid", Country: "GB"}
+	interp, sig := me.Sign(user)
+	var signedUp v1.Session
+	call(t, ts, "/signup", "", &v1.SignUpRequest{Content: user, Interpretation: interp, PublicKey: me.PublicKey, UserSignature: sig}, http.StatusOK, &signedUp)
+	var self v1.UserSigned
+	call(t, ts, "/self", signedUp.GetToken(), nil, http.StatusOK, &self)
+
+	// An account keeps two live keys, so it enrols two more before it revokes one.
+	var keyIDs []string // as Signature.key_id
+	for range 2 {
+		device := signtest.New(t, rpID, origin)
+		content := &v1.Key{PublicKey: device.PublicKey, CredentialId: "credential", UserId: self.GetId()}
+		interp, sig := me.Sign(content)
+		_, possession := device.Sign(content)
+		call(t, ts, "/self/key", signedUp.GetToken(), &v1.KeyCreateRequest{Content: content, Interpretation: interp, UserSignature: sig, Possession: possession}, http.StatusOK, &v1.KeySigned{})
+		keyIDs = append(keyIDs, possession.GetKeyId())
+	}
+	var ch v1.LoginChallenge
+	call(t, ts, "/login-challenge", "", &v1.LoginChallengeCreateRequest{}, http.StatusOK, &ch)
+	raw, err := base64.RawURLEncoding.DecodeString(ch.GetChallenge())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loggedIn v1.Session
+	call(t, ts, "/login", "", &v1.LoginRequest{Assertion: me.Login(raw)}, http.StatusOK, &loggedIn)
+
+	revocation := &v1.KeyRevocation{KeyIds: keyIDs[:1], UserId: self.GetId()}
+	interp, sig = me.Sign(revocation)
+	call(t, ts, "/self/key-revocation", loggedIn.GetToken(), &v1.KeyRevocationCreateRequest{Content: revocation, Interpretation: interp, UserSignature: sig}, http.StatusOK, &v1.KeyRevocationSigned{})
+
+	for name, token := range map[string]string{"the sign-up's": signedUp.GetToken(), "the login's": loggedIn.GetToken()} {
+		t.Run("error - "+name+" session has ended", func(t *testing.T) {
+			call(t, ts, "/self", token, nil, http.StatusUnauthorized, nil)
+		})
+	}
+}
+
+// TestServiceConfig_RevokeCallerConcurrentRefresh races the served sessions'
+// RevokeCaller with a Refresh of each of the caller's lineages and a logout of
+// another: once all return, no token of the caller resolves or refreshes,
+// whichever won each race.
+func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
+	ctx := t.Context()
+	cfg := serviceConfig(nil, valkeytest.Client(t), &config.Config{}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	s, ok := cfg.Sessions.(auth.AccountSessions)
+	if !ok {
+		t.Fatalf("Sessions = %T, want an auth.AccountSessions, which revocation needs", cfg.Sessions)
+	}
+	const lineages = 16
+	for round := range 20 {
+		caller := fmt.Sprintf("user:revoke-%d", round)
+		var toks []auth.Tokens
+		for range lineages + 1 {
+			tok, err := s.Issue(ctx, caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			toks = append(toks, tok)
+		}
+		start := make(chan struct{})
+		var mu sync.Mutex
+		var errs []error
+		minted := slices.Clone(toks)
+		var wg sync.WaitGroup
+		for _, tok := range toks[:lineages] {
+			wg.Go(func() {
+				<-start
+				_, next, err := s.Refresh(ctx, tok.Refresh)
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case errors.Is(err, auth.ErrUnavailable):
+					errs = append(errs, err)
+				case err == nil:
+					minted = append(minted, next)
+				}
+			})
+		}
+		wg.Go(func() {
+			<-start
+			if err := s.Revoke(ctx, toks[lineages].Refresh); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		})
+		close(start)
+		if err := s.RevokeCaller(ctx, caller); err != nil {
+			t.Fatalf("RevokeCaller: %v", err)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			t.Errorf("a racing Refresh or Revoke = %v, want nil or a refusal", err)
+		}
+		for _, tok := range minted {
+			if _, err := s.Resolve(ctx, tok.Access); err == nil {
+				t.Fatalf("round %d: an access token resolves after RevokeCaller", round)
+			}
+			if _, _, err := s.Refresh(ctx, tok.Refresh); err == nil {
+				t.Fatalf("round %d: a refresh token refreshes after RevokeCaller", round)
+			}
+		}
 	}
 }

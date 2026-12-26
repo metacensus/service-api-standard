@@ -1,13 +1,13 @@
 # service-api-standard
 
-The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https://github.com/metacensus/library-api)'s persistence ports, `store.Store` for the records members sign, `store.Unsigned` for the rest, papers included, `store.Files` for the publication files MetaCensus seals, `store.Protocols` for topics' protocols, `store.Reviews` for their evidence questions and reviews, `store.Runs` for the results of extraction runs over their papers and each run's approved version, `store.RunChats` for the members' conversations with an agent about a run, `store.Analyses` for members' analyses, `store.DeviceLinks` for the short-lived links that enrol a new device, and, over the files bucket, `store.Bytes` for the bytes of the files members upload, and serves them through that module's shared server, `go/service`. Its sibling, `service-api-chain`, serves the same contract over Hyperledger Fabric.
+The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https://github.com/metacensus/library-api)'s persistence ports, `store.Store` for the records members sign, `store.Unsigned` for the rest, papers included, `store.Files` for the publication files MetaCensus seals, `store.Protocols` for topics' protocols, `store.Reviews` for their evidence questions and reviews, `store.Runs` for the results of extraction runs over their papers and each run's approved version, `store.RunChats` for the members' conversations with an agent about a run, `store.Analyses` for members' analyses, `store.DeviceLinks` for the short-lived links that enrol a new device, and, over the files bucket, `store.Bytes` for the bytes of the files members upload, and serves them through that module's shared server, `go/service`. Sessions, login challenges, rate counts and the pacing of PubMed and doi.org live in Valkey, through that module's `go/valkey`, so every replica shares them. Its sibling, `service-api-chain`, serves the same contract over Hyperledger Fabric.
 
 `go/service` owns the handlers, the auth flow and the status codes, including a spec's conversation with its agent, but for `CreateAnalysis`, which starts the stats workers, the wake of the spec's agent after a member's message, which `internal/analysis` serves, and the wake of the run chat agent after a member's message on a run, which `internal/runchat` serves; this repository owns persistence, configuration, migrations, the process that serves the handlers, and the image. Design decisions are in [AGENTS.md](AGENTS.md).
 
 ## Endpoints
 
 - **`/metacensus/api/v1/…`** — the contract's authenticated surface; its route manifest is `go/server/routes` in `metacensus/library-api`.
-- **`GET /healthz`** — liveness for the container runtime, outside the prefix; it does not touch Postgres.
+- **`GET /healthz`** — liveness for the container runtime, outside the prefix; it touches neither Postgres nor Valkey.
 
 ## Configuration
 
@@ -15,6 +15,13 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 |---|---|---|
 | `DATABASE_URL` | — | Required. A Postgres connection string; it carries the password. |
 | `MIGRATION_DATABASE_URL` | — | Optional. A Postgres connection string, with its password, for the role that owns the schema. Set, the migrations run over it at boot on a pool that closes before the service serves over `DATABASE_URL`, whose role then needs no DDL rights; unset, they run over `DATABASE_URL`. |
+| `VALKEY_SENTINELS` | — | Required. Comma-separated `host:port` of the Sentinels watching the Valkey that holds sessions, login challenges, rate counts and provider pacing. While Valkey cannot answer, a request behind a session and a login answer 503, and a request needing no session is served. |
+| `VALKEY_MASTER_SET` | — | Required. The name the Sentinels know Valkey's primary by. |
+| `VALKEY_USER`, `VALKEY_PASSWORD` | — | The user Valkey's primary authenticates, set together or not at all; the password is a secret, read as is. Both unset sends no `AUTH`. |
+| `VALKEY_SENTINEL_USER`, `VALKEY_SENTINEL_PASSWORD` | — | The user the Sentinels authenticate; the password is a secret, read as is. An unset user authenticates as the Sentinels' default user. |
+| `VALKEY_CA_FILE` | — | The path of the PEM certificates that sign Valkey's and the Sentinels' TLS certificates. Set, every connection to them is TLS; unset, none is. |
+| `VALKEY_PREFIX` | `standard:` | Begins every key the service writes, so services sharing a Valkey keep apart. |
+| `API_REPLICAS` | `1` | How many replicas serve. PubMed and doi.org are paced across every replica in Valkey; while it cannot answer, each replica paces at its rate divided by this, logging `provider_pacing_fallback` with the count of calls it paced at most once a minute. |
 | `ALLOWED_ORIGINS` | — | Required. Comma-separated WebAuthn origins a participant signature may name. A read verifies a stored signature against this list too, so a list only grows: removing an origin makes the records signed from it fail to read. |
 | `TRUSTED_PROXY_HOPS` | — | Required, at least 1. How many proxies in front append to `X-Forwarded-For`; Login and SignUp rate-limit on the entry that many from the right, the caller's address. |
 | `RATE_LIMIT_DISABLED` | `false` | `true` turns off Login's and SignUp's rate limits and `SendRunChatMessage`'s budget, whose rates are library-api's `service.RateLimits` defaults. |
@@ -37,7 +44,7 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 | `AWS_REGION` | — | The region of `FILES_BUCKET`. Required with it. |
 | `PORT` | `3001` | |
 
-The service refuses to start on invalid configuration, an unreachable database or a failed migration. Migrations run at boot.
+The service refuses to start on invalid configuration, an unreachable database or Valkey, or a failed migration. Migrations run at boot.
 
 ### Replacing the institution key
 
@@ -53,8 +60,18 @@ The two settings may change in one restart, or the first ahead of the second. Th
 docker run -d --name mc-postgres -e POSTGRES_PASSWORD=dev -p 5432:5432 postgres:18-alpine
 ```
 
+Valkey, and a Sentinel sharing its network so that the primary's address it names, `127.0.0.1:6379`, is one this host reaches:
+
 ```bash
-DATABASE_URL=postgres://postgres:dev@localhost:5432/postgres ALLOWED_ORIGINS=http://localhost:5173 make run
+docker run -d --name mc-valkey -p 127.0.0.1:6379:6379 -p 127.0.0.1:26379:26379 valkey/valkey:9.0.1-alpine
+```
+
+```bash
+docker run -d --name mc-sentinel --network container:mc-valkey valkey/valkey:9.0.1-alpine sh -c "printf 'port 26379\nuser default off\nuser sentinel on >dev +@all\nsentinel monitor primary 127.0.0.1 6379 1\n' > /tmp/sentinel.conf && exec valkey-sentinel /tmp/sentinel.conf"
+```
+
+```bash
+DATABASE_URL=postgres://postgres:dev@localhost:5432/postgres ALLOWED_ORIGINS=http://localhost:5173 TRUSTED_PROXY_HOPS=1 VALKEY_SENTINELS=127.0.0.1:26379 VALKEY_MASTER_SET=primary VALKEY_SENTINEL_USER=sentinel VALKEY_SENTINEL_PASSWORD=dev make run
 ```
 
 `make help` lists every target; `make check` runs what CI runs.

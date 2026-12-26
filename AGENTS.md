@@ -13,16 +13,22 @@ Each record is stored whole as protojson (`go/contract.MarshalOptions`) in a `js
 
 Emails are compared byte-exact: folding case here would make this backend disagree with `service-api-chain`.
 
+## Sessions live in Valkey
+
+Postgres holds records; Valkey holds what expires: sessions, login challenges, rate counts and the pacing of PubMed and doi.org, through library-api's `go/valkey`, so no replica holds state another needs. A key revocation ends every session of its account through `go/valkey`'s `RevokeCaller`. A wipe of Valkey signs everyone out and restarts every count, and loses nothing else. Sessions and challenges fail closed: while Valkey cannot answer, a request behind a session answers 503, never a 401, and a request needing no session is served. Pacing falls back to each replica's share of the rate, `cmd/service`'s `pace`.
+
 ## Migrations
 
 Forward-only: a released migration is never edited; fix forward with a new one. Hand-rolled rather than goose: churn is low because records are stored whole, and the runner is a few dozen lines. Revisit when a migration must run outside a transaction (`CREATE INDEX CONCURRENTLY`).
 
-## Testing against Postgres
+## Testing against Postgres and Valkey
 
 How tests here are isolated from each other:
 
 - **A template database**: migrations run once into it, and every database a test touches is cloned from it. `pgtest` owns the container; pick `Shared` or `Fresh` by its doc.
 - **Not a transaction per test**: every store method commits its own transaction, so a test cannot wrap it. **Not a schema per test**: it couples the code under test to `search_path` and re-runs migrations each time.
+
+Valkey is the same: `valkeytest` starts one primary and its Sentinel per test binary, and `Client` gives each test a connection under a prefix of its own; `Outage` gives a test a store of its own to stop.
 
 For an assistant writing a new store test: prove a promise of library-api's `go/store` by adding it to `storetest` in `metacensus/library-api`, not here. Test here only what is Postgres's — a constraint, a SQLSTATE mapping, a migration — and pick `Shared` unless the assertion reads state the test did not write.
 

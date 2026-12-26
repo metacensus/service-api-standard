@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -18,11 +19,15 @@ import (
 	"strings"
 
 	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/valkey"
 
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
 )
 
 const defaultPort = 3001
+
+// defaultValkeyPrefix begins this service's keys when VALKEY_PREFIX is unset.
+const defaultValkeyPrefix = "standard:"
 
 // generatedRPID binds the seals of a key made at start when INSTITUTION_RP_ID is unset; they are throwaway.
 const generatedRPID = "localhost"
@@ -88,6 +93,13 @@ type Config struct {
 	// InstitutionRPID is the host of the first ALLOWED_ORIGINS entry, the
 	// relying party the service already knows; a seal's authenticator data binds it.
 	InstitutionRPID string
+	// Valkey is the store, found through its Sentinels, that holds sessions,
+	// login challenges, rate counts and the pacing of PubMed and doi.org. Its
+	// passwords are secrets.
+	Valkey valkey.Config
+	// Replicas is how many replicas serve: while Valkey cannot answer, each
+	// paces a provider at its rate divided by Replicas.
+	Replicas int
 }
 
 // configError carries every problem found in one pass, so a container that refuses
@@ -225,10 +237,49 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 	}
 
+	store := valkey.Config{
+		MasterSet:        strings.TrimSpace(getenv("VALKEY_MASTER_SET")),
+		Username:         strings.TrimSpace(getenv("VALKEY_USER")),
+		Password:         getenv("VALKEY_PASSWORD"),
+		SentinelUsername: strings.TrimSpace(getenv("VALKEY_SENTINEL_USER")),
+		SentinelPassword: getenv("VALKEY_SENTINEL_PASSWORD"),
+		CAFile:           strings.TrimSpace(getenv("VALKEY_CA_FILE")),
+		Prefix:           strings.TrimSpace(getenv("VALKEY_PREFIX")),
+	}
+	if raw := strings.TrimSpace(getenv("VALKEY_SENTINELS")); raw == "" {
+		problems = append(problems, "VALKEY_SENTINELS is required")
+	} else {
+		for _, s := range strings.Split(raw, ",") {
+			s = strings.TrimSpace(s)
+			if !isHostPort(s) {
+				problems = append(problems, fmt.Sprintf("VALKEY_SENTINELS entry %q must be host:port", s))
+				continue
+			}
+			store.Sentinels = append(store.Sentinels, s)
+		}
+	}
+	if (store.Username == "") != (store.Password == "") {
+		problems = append(problems, "VALKEY_USER and VALKEY_PASSWORD are set together or not at all")
+	}
+	if store.MasterSet == "" {
+		problems = append(problems, "VALKEY_MASTER_SET is required: the name the Sentinels know the primary by")
+	}
+	if store.Prefix == "" {
+		store.Prefix = defaultValkeyPrefix
+	}
+	replicas := 1
+	if raw := strings.TrimSpace(getenv("API_REPLICAS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err != nil || n < 1 {
+			problems = append(problems, "API_REPLICAS must be an integer of at least 1 (got "+strconv.Quote(raw)+")")
+		} else {
+			replicas = n
+		}
+	}
+
 	if len(problems) > 0 {
 		return nil, &configError{Problems: problems}
 	}
-	return &Config{InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], FilesBucket: bucket, AWSRegion: region, AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, RunChatTaskQueue: runChatQueue, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
+	return &Config{Valkey: store, Replicas: replicas, InstitutionKey: key, InstitutionKeyGenerated: generated, EarlierInstitutionKeys: earlierKeys, InstitutionRPID: rpID, TemporalAddress: temporal[0], TemporalNamespace: temporal[1], StatsTaskQueue: temporal[2], FilesBucket: bucket, AWSRegion: region, AnalysisWorker: worker, AnalysisWorkerAudience: audience, RunChatWorker: runChatWorker, RunChatWorkerAudience: runChatAudience, RunChatTaskQueue: runChatQueue, TrustedProxyHops: hops, RateLimitDisabled: disabled, EveryUserMember: everyMember, Port: port, DatabaseURL: dsn, MigrationURL: strings.TrimSpace(getenv("MIGRATION_DATABASE_URL")), AllowedOrigins: origins, NCBIAPIKey: strings.TrimSpace(getenv("NCBI_API_KEY")), ReviewSeed: seed, ReviewSeedAuthor: strings.TrimSpace(getenv("REVIEW_SEED_AUTHOR"))}, nil
 }
 
 // workerPair reads the service account name holds and the audience of its
@@ -252,6 +303,13 @@ func workerPair(getenv func(string) string, name string, problems *[]string) (wo
 // serviceAccount is a Kubernetes service account's username: a namespace and
 // a name, each a DNS label or subdomain.
 var serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
+
+// isHostPort reports whether s is host:port, with a host and a port in 1-65535.
+func isHostPort(s string) bool {
+	host, port, err := net.SplitHostPort(s)
+	n, perr := strconv.Atoi(port)
+	return err == nil && perr == nil && host != "" && n >= 1 && n <= 65535
+}
 
 func isOrigin(s string) bool {
 	u, err := url.Parse(s)

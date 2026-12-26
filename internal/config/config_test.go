@@ -14,9 +14,13 @@ import (
 	"testing"
 
 	"github.com/metacensus/library-api/go/signing"
+	"github.com/metacensus/library-api/go/valkey"
 )
 
-var valid = map[string]string{"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173", "TRUSTED_PROXY_HOPS": "1"}
+var valid = map[string]string{
+	"DATABASE_URL": "postgres://db/x", "ALLOWED_ORIGINS": "http://localhost:5173", "TRUSTED_PROXY_HOPS": "1",
+	"VALKEY_SENTINELS": "sentinel:26379", "VALKEY_MASTER_SET": "primary",
+}
 
 func TestLoad(t *testing.T) {
 	tests := []struct {
@@ -275,8 +279,102 @@ func TestLoad(t *testing.T) {
 				t.Errorf("InstitutionKey = %v, generated = %v, want a generated key", got.InstitutionKey, got.InstitutionKeyGenerated)
 			}
 			got.InstitutionKey, got.InstitutionKeyGenerated, got.InstitutionRPID = nil, false, ""
+			// The store's settings are checked on their own, in TestLoad_Valkey.
+			got.Valkey, got.Replicas = valkey.Config{}, 0
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("config = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoad_Valkey(t *testing.T) {
+	tests := []struct {
+		name         string
+		override     map[string]string
+		want         valkey.Config
+		wantReplicas int
+		wantProblems []string
+	}{
+		{
+			name:         "success - the prefix and the replicas default",
+			want:         valkey.Config{Sentinels: []string{"sentinel:26379"}, MasterSet: "primary", Prefix: "standard:"},
+			wantReplicas: 1,
+		},
+		{
+			name: "success - every setting, trimmed but for the passwords",
+			override: map[string]string{
+				"VALKEY_SENTINELS": " sentinel-0:26379, sentinel-1:26379 ", "VALKEY_MASTER_SET": " primary ",
+				"VALKEY_USER": " api ", "VALKEY_PASSWORD": " secret ",
+				"VALKEY_SENTINEL_USER": " watcher ", "VALKEY_SENTINEL_PASSWORD": " other ",
+				"VALKEY_CA_FILE": " /etc/valkey/ca.pem ", "VALKEY_PREFIX": " api: ", "API_REPLICAS": " 3 ",
+			},
+			want: valkey.Config{
+				Sentinels: []string{"sentinel-0:26379", "sentinel-1:26379"}, MasterSet: "primary",
+				Username: "api", Password: " secret ", SentinelUsername: "watcher", SentinelPassword: " other ",
+				CAFile: "/etc/valkey/ca.pem", Prefix: "api:",
+			},
+			wantReplicas: 3,
+		},
+		{
+			name:         "error - no sentinels",
+			override:     map[string]string{"VALKEY_SENTINELS": " "},
+			wantProblems: []string{"VALKEY_SENTINELS is required"},
+		},
+		{
+			name:         "error - a sentinel with no port",
+			override:     map[string]string{"VALKEY_SENTINELS": "sentinel:26379,sentinel"},
+			wantProblems: []string{`VALKEY_SENTINELS entry "sentinel" must be host:port`},
+		},
+		{
+			name:         "error - a sentinel with no host",
+			override:     map[string]string{"VALKEY_SENTINELS": ":26379"},
+			wantProblems: []string{`VALKEY_SENTINELS entry ":26379" must be host:port`},
+		},
+		{
+			name:         "error - a user without a password",
+			override:     map[string]string{"VALKEY_USER": "api"},
+			wantProblems: []string{"VALKEY_USER and VALKEY_PASSWORD are set together or not at all"},
+		},
+		{
+			name:         "error - a password without a user",
+			override:     map[string]string{"VALKEY_PASSWORD": "secret"},
+			wantProblems: []string{"VALKEY_USER and VALKEY_PASSWORD are set together or not at all"},
+		},
+		{
+			name:         "error - no master set",
+			override:     map[string]string{"VALKEY_MASTER_SET": ""},
+			wantProblems: []string{"VALKEY_MASTER_SET is required: the name the Sentinels know the primary by"},
+		},
+		{
+			name:         "error - no replicas",
+			override:     map[string]string{"API_REPLICAS": "0"},
+			wantProblems: []string{`API_REPLICAS must be an integer of at least 1 (got "0")`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Load(func(key string) string {
+				if v, ok := tt.override[key]; ok {
+					return v
+				}
+				return valid[key]
+			})
+			if tt.wantProblems != nil {
+				var cfgErr *configError
+				if !errors.As(err, &cfgErr) {
+					t.Fatalf("err = %v, want *configError", err)
+				}
+				if !reflect.DeepEqual(cfgErr.Problems, tt.wantProblems) {
+					t.Errorf("problems = %q, want %q", cfgErr.Problems, tt.wantProblems)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if !reflect.DeepEqual(got.Valkey, tt.want) || got.Replicas != tt.wantReplicas {
+				t.Errorf("Valkey = %+v, Replicas = %d; want %+v, %d", got.Valkey, got.Replicas, tt.want, tt.wantReplicas)
 			}
 		})
 	}
