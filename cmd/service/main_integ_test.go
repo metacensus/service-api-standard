@@ -261,7 +261,7 @@ func TestServiceConfig(t *testing.T) {
 		bobInterp, bobSig := other.Sign(bob)
 		var bobSession v1.Session
 		call(t, ts, "/signup", "", &v1.SignUpRequest{
-			Content: bob, Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig, CredentialId: testCredentialID, UserHandle: testUserHandle,
+			Content: bob, Interpretation: bobInterp, PublicKey: other.PublicKey, UserSignature: bobSig, CredentialId: testCredentialID + "Qg", UserHandle: testUserHandle + "Qg",
 		}, http.StatusOK, &bobSession)
 		var again v1.PublicationFile
 		upload(bobSession.GetToken(), "bobs copy.pdf", &again)
