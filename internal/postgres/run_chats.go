@@ -79,20 +79,29 @@ func (c *RunChats) ListRunChatMessages(ctx context.Context, topicID, runID, user
 
 // ListUnansweredRunChatMessages is as runchat.Unanswered declares it. A member
 // message is unanswered when no later message of its conversation is a member's
-// or replies to it; the recorded window and the member role come from
-// run_messages_member_recorded.
+// or replies to it. It reads in (recorded, run, member, seq) order from
+// run_messages_member_recorded, whose recorded order it follows, so a page
+// reads from its cursor's recorded time and sorts only the messages sharing one.
 func (c *RunChats) ListUnansweredRunChatMessages(ctx context.Context, from, to time.Time, after *v1.RunChatMessage, limit int) ([]*v1.RunChatMessage, error) {
+	start := from
+	if after != nil {
+		start = after.GetRecorded().AsTime()
+	}
 	return many(ctx, c.pool, "ListUnansweredRunChatMessages", func() *v1.RunChatMessage { return &v1.RunChatMessage{} },
-		`SELECT m.record FROM run_messages m
-		 WHERE m.recorded >= $1 AND m.recorded <= $2 AND m.record->>'role' = 'Member'
-		   AND (m.run_id, m.user_id, m.seq) > ($3, $4, $5)
-		   AND NOT EXISTS (
-		       SELECT 1 FROM run_messages n
-		       WHERE n.run_id = m.run_id AND n.user_id = m.user_id AND n.seq > m.seq
-		         AND (n.record->>'role' = 'Member' OR (n.record->>'inReplyTo')::bigint = m.seq))
-		 ORDER BY m.run_id, m.user_id, m.seq LIMIT $6`,
-		from, to, after.GetRunId(), after.GetUserId(), int64(after.GetSeq()), limit)
+		unansweredQuery, from, to, start, after.GetRunId(), after.GetUserId(), int64(after.GetSeq()), limit)
 }
+
+// unansweredQuery takes from, to, the cursor's recorded time (from without a
+// cursor), its run, member and seq, and the limit. $3 bounds the index scan
+// and the row comparison drops what the cursor has passed.
+const unansweredQuery = `SELECT m.record FROM run_messages m
+	 WHERE m.recorded >= $1 AND m.recorded <= $2 AND m.recorded >= $3 AND m.record->>'role' = 'Member'
+	   AND (m.recorded, m.run_id, m.user_id, m.seq) > ($3, $4, $5, $6)
+	   AND NOT EXISTS (
+	       SELECT 1 FROM run_messages n
+	       WHERE n.run_id = m.run_id AND n.user_id = m.user_id AND n.seq > m.seq
+	         AND (n.record->>'role' = 'Member' OR (n.record->>'inReplyTo')::bigint = m.seq))
+	 ORDER BY m.recorded, m.run_id, m.user_id, m.seq LIMIT $7`
 
 // appendRunMessage stores record as the next message of its member's
 // conversation on its run, setting its seq; the caller holds the run's lock.

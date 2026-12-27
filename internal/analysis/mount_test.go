@@ -3,13 +3,16 @@ package analysis
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -19,6 +22,7 @@ import (
 	"github.com/metacensus/library-api/go/store"
 
 	"github.com/metacensus/service-api-standard/internal/server"
+	workers "github.com/metacensus/service-api-standard/internal/worker"
 )
 
 // A 5xx the mounted analysis routes answer is logged once, with its route and
@@ -155,6 +159,58 @@ func TestMount_ServesSendRunChatMessage(t *testing.T) {
 			}
 			if tt.wantServed && rec.Code != http.StatusOK {
 				t.Errorf("status = %d, want 200", rec.Code)
+			}
+		})
+	}
+}
+
+// reviewsAs authenticates every token as one identity.
+type reviewsAs string
+
+func (r reviewsAs) Review(context.Context, string) (string, error) { return string(r), nil }
+
+// The run chat worker's token is admitted on the routes its binding names and
+// not on SendRunChatMessage, which Admit refuses before RunChat serves it.
+func TestMount_RefusesTheRunChatWorkerOnSendRunChatMessage(t *testing.T) {
+	const (
+		identity = "system:serviceaccount:run-chat:agent"
+		audience = "service-api-standard"
+	)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"aud":["` + audience + `"],"sub":"` + identity + `","exp":` + strconv.FormatInt(now.Add(time.Hour).Unix(), 10) + `}`))
+	workerToken := "h." + payload + ".s"
+	send := routes.Prefix + "/topic/" + topicID + "/run/run-1/message"
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+		wantCode   string
+		wantSent   int
+	}{
+		{"error - the run chat worker on SendRunChatMessage", http.MethodPost, send, http.StatusForbidden, "not_member", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sessions := auth.NewMemorySessions()
+			handlers := service.New(service.Config{Store: fakeStore{}, Analyses: &fakeAnalyses{}, Sessions: sessions, RunWorker: identity, Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
+			admission := &workers.Admission{
+				Bindings: []workers.Binding{workers.RunChatBinding(identity, audience, reviewsAs(identity))},
+				Users:    sessions,
+				Now:      func() time.Time { return now },
+			}
+			chat := &runChat{}
+			mount := Mount{Handlers: handlers, Sessions: sessions, RunChat: chat, Admit: admission.Middleware, Routes: New(Config{Store: fakeStore{}, Analyses: &analyses{}, Handlers: handlers})}
+			mux := http.NewServeMux()
+			mount.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
+			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(`{"text":"why?"}`))
+			req.Header.Set("Authorization", "Bearer "+workerToken)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			var failure struct{ Code string }
+			_ = json.Unmarshal(rec.Body.Bytes(), &failure) //nolint:errcheck // a body with no error leaves Code empty, which the case compares
+			if rec.Code != tt.wantStatus || failure.Code != tt.wantCode || len(chat.sent) != tt.wantSent {
+				t.Errorf("= %d %q, sent %d, want %d %q, sent %d (%s)", rec.Code, failure.Code, len(chat.sent), tt.wantStatus, tt.wantCode, tt.wantSent, rec.Body.String())
 			}
 		})
 	}
