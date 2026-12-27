@@ -17,9 +17,13 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
+	"github.com/metacensus/library-api/go/service"
+	"github.com/metacensus/library-api/go/store"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // panicking mounts one route that panics.
@@ -360,7 +364,7 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 		},
 		{
 			name:       "error - a *server.Error 503 is logged with its code",
-			err:        &apiserver.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "store down", Err: errors.New("dial tcp: refused")},
+			err:        &apiserver.Error{Status: http.StatusServiceUnavailable, Code: routes.CodeUnavailable, Message: "store down", Err: errors.New("dial tcp: refused")},
 			method:     http.MethodGet,
 			path:       routes.Prefix + "/topic/" + pathMarker,
 			wantStatus: http.StatusServiceUnavailable,
@@ -370,14 +374,14 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 		},
 		{
 			name:       "error - a 4xx logs no request_failed line",
-			err:        &apiserver.Error{Status: http.StatusNotFound, Code: "not_found", Message: "no such topic"},
+			err:        &apiserver.Error{Status: http.StatusNotFound, Code: routes.CodeNotFound, Message: "no such topic"},
 			method:     http.MethodGet,
 			path:       routes.Prefix + "/topic/" + pathMarker,
 			wantStatus: http.StatusNotFound,
 		},
 		{
 			name:       "error - a 4xx on a write logs no request_failed line",
-			err:        &apiserver.Error{Status: http.StatusConflict, Code: "stale_revision", Message: "stale"},
+			err:        &apiserver.Error{Status: http.StatusConflict, Code: routes.CodeStaleRevision, Message: "stale"},
 			method:     http.MethodPost,
 			path:       routes.Prefix + "/topic",
 			body:       `{"content":{"name":"` + bodyMarker + `"},"userSignature":{}}`,
@@ -441,5 +445,73 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// found answers every identifier lookup with one publication, recording what
+// it was asked.
+type found struct {
+	store.Unsigned
+	pub   *v1.Publication
+	asked []*v1.Identifier
+}
+
+func (f *found) FindPublicationByIdentifiers(_ context.Context, ids []*v1.Identifier) (*v1.Publication, error) {
+	f.asked = ids
+	return f.pub, nil
+}
+
+// The real handlers answer the file cap each Register call enforces.
+func TestServer_HealthcheckFileCap(t *testing.T) {
+	h := newHarness(t, nil)
+
+	status, body := h.do(http.MethodGet, routes.Prefix+"/healthcheck")
+
+	var got v1.HealthcheckResponse
+	if err := protojson.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("healthcheck body %q: %v", body, err)
+	}
+	if status != http.StatusOK || int64(got.GetMaxFileBytes()) != apiserver.DefaultMaxFileBytes {
+		t.Errorf("healthcheck = %d, maxFileBytes %d, want 200 and %d", status, got.GetMaxFileBytes(), apiserver.DefaultMaxFileBytes)
+	}
+}
+
+// A publication posted with scheme Unspecified and a DOI-shaped value is
+// answered under the DOI scheme, not refused.
+func TestServer_CreatePublicationReadsScheme(t *testing.T) {
+	const doi = "10.1000/xyz123"
+	held := &v1.Publication{Id: "pub:1", Identifiers: []*v1.Identifier{{Scheme: v1.Identifier_Doi, Value: doi}}}
+	st := &found{pub: held}
+	sessions := auth.NewMemorySessions()
+	tokens, err := sessions.Issue(context.Background(), "user:1")
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	api := service.New(service.Config{Store: &fakeStore{}, Unsigned: st, Sessions: sessions, Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
+	ts := httptest.NewServer(New(0, api, slog.New(slog.DiscardHandler)).Handler())
+	t.Cleanup(ts.Close)
+	req, err := http.NewRequest(http.MethodPost, ts.URL+routes.Prefix+"/publication",
+		strings.NewReader(`{"identifier":{"scheme":"Unspecified","value":"`+doi+`"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tokens.Access)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", resp.StatusCode, body)
+	}
+	if len(st.asked) != 1 || st.asked[0].GetScheme() != v1.Identifier_Doi || st.asked[0].GetValue() != doi {
+		t.Errorf("looked up %v, want the DOI %s", st.asked, doi)
 	}
 }

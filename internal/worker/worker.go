@@ -171,11 +171,11 @@ func (a *Admission) Middleware(rpc string) func(http.Handler) http.Handler {
 			reaches, err := b.reaches(r, rpc)
 			switch {
 			case errors.Is(err, errBadRevision):
-				server.WriteError(w, &server.Error{Status: http.StatusBadRequest, Code: "invalid_argument", Message: "revision is not a revision number"})
+				server.WriteError(w, &server.Error{Status: http.StatusBadRequest, Code: routes.CodeQueryInvalid, Message: "revision is not a revision number"})
 			case err != nil:
 				a.fail(w, rpc, unavailable(err))
 			case !reaches:
-				server.WriteError(w, &server.Error{Status: http.StatusForbidden, Code: "not_member", Message: "a worker's binding does not reach this"})
+				server.WriteError(w, &server.Error{Status: http.StatusForbidden, Code: routes.CodeNotMember, Message: "a worker's binding does not reach this"})
 			default:
 				ctx := context.WithValue(r.Context(), ctxKey{}, admitted{token: token, identity: user})
 				next.ServeHTTP(w, r.WithContext(ctx))
@@ -285,7 +285,7 @@ func (b *Binding) reaches(r *http.Request, rpc string) (bool, error) {
 }
 
 func unavailable(err error) *server.Error {
-	return &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "the worker's binding cannot be checked now", Err: err}
+	return &server.Error{Status: http.StatusServiceUnavailable, Code: routes.CodeUnavailable, Message: "the worker's binding cannot be checked now", Err: err}
 }
 
 func admittedFrom(ctx context.Context) (admitted, bool) {

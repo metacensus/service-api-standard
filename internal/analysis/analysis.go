@@ -205,7 +205,7 @@ func (r *Routes) member(ctx context.Context, topicID string) (string, *server.Er
 	}
 	_, err := r.cfg.Store.GetMember(ctx, topicID, caller)
 	if store.KindOf(err) == store.NotFound {
-		return "", &server.Error{Status: http.StatusForbidden, Code: "not_member", Message: "only a topic's member may use this route"}
+		return "", &server.Error{Status: http.StatusForbidden, Code: routes.CodeNotMember, Message: "only a topic's member may use this route"}
 	}
 	if err != nil {
 		return "", mapErr(err)
@@ -216,13 +216,13 @@ func (r *Routes) member(ctx context.Context, topicID string) (string, *server.Er
 func callerOf(ctx context.Context) (string, *server.Error) {
 	id, ok := auth.CallerFrom(ctx)
 	if !ok || id == "" {
-		return "", &server.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "authentication required"}
+		return "", &server.Error{Status: http.StatusUnauthorized, Code: routes.CodeUnauthenticated, Message: "authentication required"}
 	}
 	return id, nil
 }
 
 func unavailable(msg string) *server.Error {
-	return &server.Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: msg}
+	return &server.Error{Status: http.StatusServiceUnavailable, Code: routes.CodeUnavailable, Message: msg}
 }
 
 // mapErr turns a store error into the contract's response, as go/service's
@@ -233,16 +233,16 @@ func mapErr(err error) *server.Error {
 	}
 	switch store.KindOf(err) {
 	case store.NotFound:
-		return e(http.StatusNotFound, "not_found", "not found")
+		return e(http.StatusNotFound, routes.CodeNotFound, "not found")
 	case store.InvalidContent:
-		return e(http.StatusUnprocessableEntity, "invalid_content", "the request cannot be satisfied against current state")
+		return e(http.StatusUnprocessableEntity, routes.CodeInvalidContent, "the request cannot be satisfied against current state")
 	case store.Unavailable:
-		return e(http.StatusServiceUnavailable, "unavailable", "the backend is temporarily unavailable")
+		return e(http.StatusServiceUnavailable, routes.CodeUnavailable, "the backend is temporarily unavailable")
 	case store.StaleRevision:
-		return e(http.StatusConflict, "stale_revision", "the revision is not the record's latest")
+		return e(http.StatusConflict, routes.CodeStaleRevision, "the revision is not the record's latest")
 	case store.Unconfirmed:
-		return e(http.StatusConflict, "unconfirmed", "no member has confirmed the spec revision")
+		return e(http.StatusConflict, routes.CodeUnconfirmed, "no member has confirmed the spec revision")
 	default:
-		return e(http.StatusInternalServerError, "internal", "internal error")
+		return e(http.StatusInternalServerError, routes.CodeInternal, "internal error")
 	}
 }

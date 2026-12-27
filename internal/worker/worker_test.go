@@ -225,8 +225,8 @@ func TestAdmission_AnalysisBinding(t *testing.T) {
 			if rec.Code != tc.status {
 				t.Errorf("= %d %s, want %d", rec.Code, rec.Body, tc.status)
 			}
-			if tc.status == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "invalid_argument") {
-				t.Errorf("body = %s, want code invalid_argument", rec.Body)
+			if tc.status == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "query_invalid") {
+				t.Errorf("body = %s, want code query_invalid", rec.Body)
 			}
 		})
 	}
