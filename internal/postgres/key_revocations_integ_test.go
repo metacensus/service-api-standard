@@ -29,8 +29,8 @@ func enrolAccount(t *testing.T, s *postgres.Store, devices int) account {
 	a := account{id: store.NewID(store.UserID), signUp: signtest.New(t, storetest.RPID, storetest.Origin)}
 	user := &v1.UserSigned{Id: a.id, Recorded: timestamppb.Now(), Content: &v1.User{Email: a.id + "@example.test"}}
 	user.Interpretation, user.UserSignature = a.signUp.Sign(user.GetContent())
-	if err := s.CreateUser(ctx, user, a.signUp.PublicKey); err != nil {
-		t.Fatalf("CreateUser: %v", err)
+	if err := s.CreateAccount(ctx, user, a.signUp.PublicKey, "Y3JlZA", "aGFuZGxl"); err != nil {
+		t.Fatalf("CreateAccount: %v", err)
 	}
 	for range devices {
 		dev := signtest.New(t, storetest.RPID, storetest.Origin)

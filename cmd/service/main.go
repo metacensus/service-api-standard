@@ -202,7 +202,7 @@ func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config,
 		// mounted beside go/service's resolve the same sessions and every
 		// replica spends the same challenges and counts the same limits, on
 		// the clock go/service is given.
-		Sessions:        valkey.NewSessions(store, valkey.SessionsConfig{Now: now}),
+		Sessions:        valkey.NewSessions(store, auth.MemoryConfig{Now: now}),
 		Challenges:      valkey.NewChallenges(store, auth.ChallengeConfig{Now: now}),
 		Counters:        valkey.NewCounters(store, now),
 		Now:             now,
