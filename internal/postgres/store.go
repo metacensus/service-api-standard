@@ -46,18 +46,10 @@ func New(pool *pgxpool.Pool, policy signing.Policy, opts ...Option) *Store {
 	return s
 }
 
-// CreateUser is CreateAccount without a passkey credential or user handle.
-func (s *Store) CreateUser(ctx context.Context, record *v1.UserSigned, publicKey string) error {
-	return s.createAccount(ctx, "CreateUser", record, publicKey, "", "")
-}
-
 // CreateAccount creates the user and binds its sign-up key, keeping the
 // passkey's credential id and the account's user handle for ListCredentials.
 func (s *Store) CreateAccount(ctx context.Context, record *v1.UserSigned, publicKey, credentialID, userHandle string) error {
-	return s.createAccount(ctx, "CreateAccount", record, publicKey, credentialID, userHandle)
-}
-
-func (s *Store) createAccount(ctx context.Context, op string, record *v1.UserSigned, publicKey, credentialID, userHandle string) error {
+	const op = "CreateAccount"
 	if _, err := store.ParseID(store.UserID, record.GetId()); err != nil {
 		return err
 	}
