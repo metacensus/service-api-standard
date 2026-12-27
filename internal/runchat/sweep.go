@@ -24,7 +24,7 @@ type Unanswered interface {
 	// ListUnansweredRunChatMessages returns, across runs, at most limit
 	// member messages recorded from from to to, inclusive, that are the
 	// newest member message of their conversation and have no agent reply,
-	// in (run, member, seq) order after the message after, or from the start
+	// in (recorded, run, member, seq) order after the message after, or from the start
 	// when after is nil.
 	ListUnansweredRunChatMessages(ctx context.Context, from, to time.Time, after *v1.RunChatMessage, limit int) ([]*v1.RunChatMessage, error)
 }

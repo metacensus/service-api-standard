@@ -4,6 +4,9 @@ package postgres_test
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,6 +184,60 @@ func TestRunChats_ListUnansweredRunChatMessages(t *testing.T) {
 	for k, seq := range want {
 		if got[k] != seq {
 			t.Errorf("%s listed seq %d, want %d (all: %v)", k, got[k], seq, got)
+		}
+	}
+}
+
+var sortNode = regexp.MustCompile(`^\s*(->\s+)?Sort\s+\(`)
+
+// A sweep page reads its window through run_messages_member_recorded in
+// (recorded, run, member, seq) order, with no sort over the window: the plan
+// holds no Sort node, only an Incremental Sort of the messages sharing a
+// recorded time.
+func TestRunChats_ListUnansweredRunChatMessagesPlan(t *testing.T) {
+	ctx := t.Context()
+	pool := pgtest.Fresh(t)
+	now := time.Now()
+	from, to := now.Add(-30*time.Minute), now.Add(-2*time.Minute)
+	runs := postgres.NewRuns(pool)
+	for r := 1; r <= 200; r++ {
+		if err := runs.CreateRun(ctx, &v1.Run{Id: fmt.Sprintf("run-%d", r), TopicId: "topic"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 200 runs of 50 messages spread over a day, a minority in the window.
+	if _, err := pool.Exec(ctx, `INSERT INTO run_messages (run_id, user_id, seq, recorded, record)
+		SELECT 'run-' || r, 'user', s, $1::timestamptz - (r * 50 + s) * interval '10 seconds', '{"role":"Member"}'
+		FROM generate_series(1, 200) r, generate_series(1, 50) s`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE run_messages`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `EXPLAIN `+postgres.UnansweredQuery, from, to, from.Add(10*time.Minute), "run-1", "user", int64(1), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(plan, "\n")
+	if !strings.Contains(text, "run_messages_member_recorded") {
+		t.Errorf("the plan does not read run_messages_member_recorded:\n%s", text)
+	}
+	for _, line := range plan {
+		if sortNode.MatchString(line) {
+			t.Errorf("the plan sorts the window in one piece:\n%s", text)
+			break
 		}
 	}
 }
