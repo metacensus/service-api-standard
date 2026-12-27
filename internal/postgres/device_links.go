@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -121,6 +122,26 @@ func (d *DeviceLinks) ProveDeviceLink(ctx context.Context, id string, possession
 		_, err = tx.Exec(ctx, `UPDATE device_links SET record = $2 WHERE id = $1`, id, doc)
 		return err
 	}))
+}
+
+// DeviceLinkHoldsKey reads every live row, whatever its state, and compares
+// each link's key's thumbprint against keyIDs.
+func (d *DeviceLinks) DeviceLinkHoldsKey(ctx context.Context, keyIDs []string) (bool, error) {
+	links, err := many(ctx, d.pool, "DeviceLinkHoldsKey", func() *v1.DeviceLink { return &v1.DeviceLink{} },
+		`SELECT record FROM device_links WHERE expires > $1`, d.now())
+	if err != nil {
+		return false, err
+	}
+	for _, link := range links {
+		pub, err := signing.DecodePublicKey(link.GetPublicKey())
+		if err != nil {
+			continue
+		}
+		if keyID, err := signing.KeyID(pub); err == nil && slices.Contains(keyIDs, keyID) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // possesses verifies possession as the link's key's signature over the key
