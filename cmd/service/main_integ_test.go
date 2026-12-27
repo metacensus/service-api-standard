@@ -981,8 +981,8 @@ func TestServiceConfig_KeyRevocationEndsSessions(t *testing.T) {
 
 // TestServiceConfig_RevokeCallerConcurrentRefresh races the served sessions'
 // RevokeCaller with a Refresh of each of the caller's lineages and a logout of
-// another: once all return, no token of the caller resolves or refreshes,
-// whichever won each race.
+// one more of its lineages: once all return, no token of the caller resolves
+// or refreshes, whichever won each race.
 func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
 	ctx := t.Context()
 	cfg := serviceConfig(nil, valkeytest.Client(t), &config.Config{}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
