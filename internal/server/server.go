@@ -8,12 +8,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/klauspost/compress/gzhttp"
+	"github.com/metacensus/library-api/go/kit"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 )
@@ -29,14 +29,17 @@ type Server struct {
 	port   int
 	api    Registrar
 	logger *slog.Logger
+	checks []kit.Check
 }
 
-func New(port int, api Registrar, logger *slog.Logger) *Server {
-	return &Server{port: port, api: api, logger: logger}
+// New serves api on port, logging through logger; checks are what /readyz
+// waits on.
+func New(port int, api Registrar, logger *slog.Logger, checks ...kit.Check) *Server {
+	return &Server{port: port, api: api, logger: logger, checks: checks}
 }
 
-// Handler serves the API under routes.Prefix, behind logging, compression and
-// recovery.
+// Handler serves the API under routes.Prefix, behind kit.Handler's request
+// id, access log and recovery, and compression.
 //
 // A JSON response is compressed, zstd or gzip, when the client accepts it: a
 // run's Result, Vocabulary or ReviewSet is megabytes of JSON, and its time on
@@ -44,50 +47,22 @@ func New(port int, api Registrar, logger *slog.Logger) *Server {
 // every other type, a publication's PDF among them, go out as written. The log
 // counts the bytes sent.
 //
-// /healthz sits outside the prefix and touches nothing, so a database outage
-// cannot fail the process's liveness.
+// /healthz and /readyz sit outside the prefix. /healthz touches nothing, so a
+// database outage cannot fail the process's liveness; /readyz runs the checks.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	})
+	live, ready := kit.Health(s.checks...)
+	mux.Handle("GET /healthz", live)
+	mux.Handle("GET /readyz", ready)
 	// Each route mounts once: the run writes that carry a paper's records over
 	// a runtime admitting RunBodyBytes, every other over the defaults. PathValue
-	// is named because the filter hides the StdMux.
+	// is named because the filter hides the StdMux. kit.WriteError logs the
+	// error behind each 5xx, so the runtime sets no OnError.
 	std := apiserver.StdMux{ServeMux: mux}
-	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue, OnError: LogFault(s.logger)})
-	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue, OnError: LogFault(s.logger)})
+	s.api.Register(only{std, false}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
+	s.api.Register(only{std, true}, &apiserver.Runtime{Prefix: routes.Prefix, MaxBodyBytes: RunBodyBytes, PathValue: apiserver.StdPathValue})
 
-	return s.requestLogger(compressJSON(s.recoverPanic(mux)))
-}
-
-// LogFault is the OnError that logs the error behind each 5xx an API route
-// answers: the route, the status the client sees, the code and the error,
-// never the request, so no body, path or secret reaches the log. An error that
-// is not an *apiserver.Error answers 500; a status below 500 logs nothing.
-func LogFault(logger *slog.Logger) func(route string, err error) {
-	return func(route string, err error) {
-		status := http.StatusInternalServerError
-		code := "internal"
-		var e *apiserver.Error
-		if errors.As(err, &e) && e != nil {
-			code = string(e.Code)
-			if e.Status >= 100 && e.Status <= 599 {
-				status = e.Status
-			}
-		}
-		if status < http.StatusInternalServerError {
-			return
-		}
-		logger.Error("the request failed with a server error",
-			slog.String("event", "request_failed"),
-			slog.String("route", route),
-			slog.Int("status", status),
-			slog.String("code", code),
-			slog.String("error", err.Error()))
-	}
+	return kit.Handler(s.logger, compressJSON(mux))
 }
 
 // compressJSON is Handler's compression; its options are constants, so an
@@ -134,70 +109,6 @@ func (m only) Method(method, pattern string, handler http.Handler) {
 	}
 }
 
-// statusRecorder remembers the status and size a handler wrote, for the log.
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-	bytes  int
-}
-
-func (r *statusRecorder) WriteHeader(status int) {
-	if r.status == 0 {
-		r.status = status
-	}
-	r.ResponseWriter.WriteHeader(status)
-}
-
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
-	}
-	n, err := r.ResponseWriter.Write(b)
-	r.bytes += n
-	return n, err
-}
-
-func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-
-func (s *Server) requestLogger(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		started := time.Now()
-		rec := &statusRecorder{ResponseWriter: w}
-		defer func() {
-			s.logger.Info("request completed",
-				slog.String("event", "request_completed"),
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", rec.status),
-				slog.Int("bytes", rec.bytes),
-				slog.Duration("elapsed", time.Since(started)),
-			)
-		}()
-		next.ServeHTTP(rec, r)
-	})
-}
-
-func (s *Server) recoverPanic(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			recovered := recover()
-			if recovered == nil {
-				return
-			}
-			if recovered == http.ErrAbortHandler {
-				panic(recovered)
-			}
-			s.logger.Error("request panicked",
-				slog.String("event", "request_panicked"),
-				slog.Any("panic", recovered),
-				slog.String("stack", string(debug.Stack())),
-			)
-			http.Error(w, "Something went wrong.", http.StatusInternalServerError)
-		}()
-		next.ServeHTTP(w, r)
-	})
-}
-
 // Run serves until ctx is cancelled, then drains in-flight requests before
 // returning.
 func (s *Server) Run(ctx context.Context) error {
@@ -211,11 +122,11 @@ func (s *Server) Run(ctx context.Context) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	listener, err := net.Listen("tcp", addr)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
-	s.logger.Info("listening",
+	s.logger.InfoContext(ctx, "listening",
 		slog.String("event", "listening"),
 		slog.Int("port", s.port),
 		slog.String("prefix", routes.Prefix),
@@ -236,7 +147,7 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 
-	s.logger.Info("shutting down",
+	s.logger.InfoContext(ctx, "shutting down",
 		slog.String("event", "shutting_down"),
 		slog.Duration("grace", shutdownGrace))
 

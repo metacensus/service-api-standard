@@ -8,14 +8,44 @@ linters:
   default: none
   enable:
     - bodyclose
+    - depguard
     - errcheck
+    - forbidigo
+    - gosec
     - ineffassign
     - misspell
+    - noctx
     - nolintlint
+    - sloglint
     - staticcheck
     - unused
-    - gosec
   settings:
+    # depguard, forbidigo, noctx and sloglint hold library-api's go/kit as the
+    # service's one logger, request id, outbound client and bounded read.
+    depguard:
+      rules:
+        logging:
+          deny:
+            - pkg: log$
+              desc: log through a *slog.Logger, kit.NewLogger's in a service
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print
+          msg: log through a *slog.Logger
+        - pattern: ^slog\.(SetDefault|Default)$
+          msg: pass the *slog.Logger, or read kit.Logger from the request's context
+        - pattern: ^http\.DefaultClient$
+          msg: call out through kit.NewClient, which bounds the call
+        - pattern: ^http\.(Get|Head|Post|PostForm)$
+          msg: call out through kit.NewClient with a request that carries its context
+        - pattern: ^http\.Error$
+          msg: write an error response through kit.WriteError
+        - pattern: ^io\.ReadAll$
+          msg: read through kit.ReadAll or kit.Decode, under a limit
+    sloglint:
+      no-global: all
+      context: scope
     errcheck:
       check-blank: true
       exclude-functions:
@@ -47,3 +77,11 @@ linters:
       # Tests request URLs they built themselves.
       - path: _test\.go
         linters: [gosec]
+      # A test's request and its helpers have no caller's context to carry.
+      - path: _test\.go
+        linters: [noctx]
+      # A test reads whole the response its own server wrote, under that
+      # server's caps.
+      - path: _test\.go
+        linters: [forbidigo]
+        text: io\.ReadAll

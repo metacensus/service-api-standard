@@ -73,7 +73,7 @@ func (r *Reaper) reap(ctx context.Context) {
 	for {
 		page, err := r.Analyses.ListRunningAnalyses(ctx, cutoff, after, reapPage)
 		if err != nil {
-			r.Logger.Warn("the running analyses were not listed", slog.String("event", "analysis_reap_unlisted"), slog.String("error", err.Error()))
+			r.Logger.WarnContext(ctx, "the running analyses were not listed", slog.String("event", "analysis_reap_unlisted"), slog.String("error", err.Error()))
 			return
 		}
 		for _, a := range page {
@@ -91,7 +91,7 @@ func (r *Reaper) reapOne(ctx context.Context, record *v1.Analysis) {
 	gone, err := r.Workflows.Gone(describeCtx, record.GetId())
 	cancel()
 	if err != nil {
-		r.Logger.Warn("the analysis's workflow was not described", slog.String("event", "analysis_reap_undescribed"),
+		r.Logger.WarnContext(ctx, "the analysis's workflow was not described", slog.String("event", "analysis_reap_undescribed"),
 			slog.String("analysis_id", record.GetId()), slog.String("error", err.Error()))
 		return
 	}
@@ -100,7 +100,7 @@ func (r *Reaper) reapOne(ctx context.Context, record *v1.Analysis) {
 	}
 	runner, err := r.Analyses.AnalysisRunner(ctx, record.GetTopicId(), record.GetId())
 	if err != nil {
-		r.Logger.Warn("the analysis was not posted failed", slog.String("event", "analysis_reap_unposted"),
+		r.Logger.WarnContext(ctx, "the analysis was not posted failed", slog.String("event", "analysis_reap_unposted"),
 			slog.String("analysis_id", record.GetId()), slog.String("error", err.Error()))
 		return
 	}
@@ -110,11 +110,11 @@ func (r *Reaper) reapOne(ctx context.Context, record *v1.Analysis) {
 	failed.Error = ended
 	switch err := r.Analyses.UpdateAnalysis(ctx, runner, failed); {
 	case err == nil:
-		r.Logger.Info("the analysis's workflow ended without a result", slog.String("event", "analysis_reaped"), slog.String("analysis_id", record.GetId()))
+		r.Logger.InfoContext(ctx, "the analysis's workflow ended without a result", slog.String("event", "analysis_reaped"), slog.String("analysis_id", record.GetId()))
 	case store.KindOf(err) == store.Finished:
 		// The worker posted between the list and the post.
 	default:
-		r.Logger.Warn("the analysis was not posted failed", slog.String("event", "analysis_reap_unposted"),
+		r.Logger.WarnContext(ctx, "the analysis was not posted failed", slog.String("event", "analysis_reap_unposted"),
 			slog.String("analysis_id", record.GetId()), slog.String("error", err.Error()))
 	}
 }

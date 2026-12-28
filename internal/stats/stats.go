@@ -12,12 +12,14 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/metacensus/library-api/go/kit/propagate"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	enums "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	temporallog "go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/workflow"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -77,6 +79,8 @@ func Dial(address, namespace, taskQueue string, logger *slog.Logger) (*Workers, 
 		HostPort:  address,
 		Namespace: namespace,
 		Logger:    temporallog.NewStructuredLogger(logger),
+		// A workflow started from a request carries its id to the workers.
+		ContextPropagators: []workflow.ContextPropagator{propagate.RequestID()},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("stats: temporal client: %w", err)

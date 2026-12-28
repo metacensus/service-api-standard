@@ -6,7 +6,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -133,7 +132,7 @@ type both interface {
 
 func start(t *testing.T, rec both, rv *fakeReviews) {
 	t.Helper()
-	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, time.Second)
+	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.DiscardHandler), time.Millisecond, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +191,7 @@ func TestStart_WaitsForTheTopic(t *testing.T) {
 
 func TestStart_GivesUpWithoutTheTopic(t *testing.T) {
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, fakeRecords{}, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", fakeRecords{}, fakeRecords{}, rv, author, slog.New(slog.DiscardHandler), time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +205,7 @@ func TestStart_WaitsForPapers(t *testing.T) {
 	rec := records()
 	rec.papers = nil
 	rv := &fakeReviews{methodologies: map[string]bool{}}
-	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Millisecond, 20*time.Millisecond)
+	finished, err := Start(t.Context(), "dpyd", rec, rec, rv, author, slog.New(slog.DiscardHandler), time.Millisecond, 20*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +216,7 @@ func TestStart_WaitsForPapers(t *testing.T) {
 }
 
 func TestStart_RefusesUnknownName(t *testing.T) {
-	if _, err := Start(t.Context(), "nope", fakeRecords{}, fakeRecords{}, &fakeReviews{}, author, slog.Default(), time.Millisecond, time.Millisecond); err == nil {
+	if _, err := Start(t.Context(), "nope", fakeRecords{}, fakeRecords{}, &fakeReviews{}, author, slog.New(slog.DiscardHandler), time.Millisecond, time.Millisecond); err == nil {
 		t.Error("want an error for an unknown seed")
 	}
 }

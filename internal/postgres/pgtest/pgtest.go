@@ -144,7 +144,7 @@ func printLogs(t *testing.T) {
 		return
 	}
 	defer r.Close()
-	b, _ := io.ReadAll(r) //nolint:errcheck // the logs are a best-effort diagnostic
+	b, _ := io.ReadAll(r) //nolint:errcheck,forbidigo // the logs are a best-effort diagnostic, read whole for a failing test
 	if len(b) > 4096 {
 		b = b[len(b)-4096:]
 	}

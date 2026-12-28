@@ -40,7 +40,7 @@ func (f *fallback) Wait(ctx context.Context) error {
 	n := f.calls.Add(1)
 	now := f.now().UnixNano()
 	if last := f.lastLog.Load(); now-last >= int64(time.Minute) && f.lastLog.CompareAndSwap(last, now) {
-		f.logger.Warn("the pacing store is unavailable; pacing at this replica's share of the rate",
+		f.logger.WarnContext(ctx, "the pacing store is unavailable; pacing at this replica's share of the rate",
 			slog.String("event", "provider_pacing_fallback"), slog.String("provider", f.provider),
 			slog.Float64("per_second", float64(f.limiter.Limit())), slog.Uint64("fallbacks", n))
 	}

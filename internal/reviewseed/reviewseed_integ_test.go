@@ -4,7 +4,6 @@ package reviewseed_test
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"testing"
 	"time"
@@ -51,7 +50,7 @@ func (records) ListPapers(context.Context, string) ([]*v1.Paper, error) {
 // second boot holds them.
 func TestStart_PassesStoreRulesAndIsIdempotent(t *testing.T) {
 	reviews := postgres.NewReviews(pgtest.Fresh(t))
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	for _, name := range reviewseed.Names {
 		for range 2 {
 			finished, err := reviewseed.Start(t.Context(), name, records{}, records{}, reviews, "user-1", log, time.Millisecond, 10*time.Second)

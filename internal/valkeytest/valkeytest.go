@@ -141,7 +141,7 @@ func boot(ctx context.Context) (*pair, error) {
 
 // freePort is a port on this host's loopback that nothing listens on now.
 func freePort() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", err
 	}
@@ -169,7 +169,7 @@ func printLogs(t *testing.T, name string, c testcontainers.Container) {
 		return
 	}
 	defer r.Close()
-	b, _ := io.ReadAll(r) //nolint:errcheck // the logs are a best-effort diagnostic
+	b, _ := io.ReadAll(r) //nolint:errcheck,forbidigo // the logs are a best-effort diagnostic, read whole for a failing test
 	if len(b) > 4096 {
 		b = b[len(b)-4096:]
 	}

@@ -3,13 +3,13 @@ package server
 import (
 	"bytes"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
 	"github.com/metacensus/library-api/go/auth"
+	"github.com/metacensus/library-api/go/kit"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/store"
 )
@@ -42,15 +42,16 @@ type harness struct {
 	logs *logBuffer
 }
 
-// newHarness serves the shell over api; nil means the real handlers.
-func newHarness(t *testing.T, api Registrar) *harness {
+// newHarness serves the shell over api, ready on checks; nil means the real
+// handlers.
+func newHarness(t *testing.T, api Registrar, checks ...kit.Check) *harness {
 	t.Helper()
 	if api == nil {
 		api = service.New(service.Config{Store: &fakeStore{}, Sessions: auth.NewMemorySessions(), Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
 	}
 
 	logs := &logBuffer{}
-	ts := httptest.NewServer(New(0, api, slog.New(slog.NewJSONHandler(logs, nil))).Handler())
+	ts := httptest.NewServer(New(0, api, kit.NewLogger(logs), checks...).Handler())
 	t.Cleanup(ts.Close)
 	return &harness{t: t, http: ts, logs: logs}
 }
