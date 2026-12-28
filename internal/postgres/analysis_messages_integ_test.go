@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/store"
@@ -170,6 +171,26 @@ func TestAnalyses_Conversation(t *testing.T) {
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 			t.Errorf("a second reply inserted past the check = %v, want unique_violation 23505", err)
+		}
+	})
+
+	t.Run("success - a proposal reads back with its reasons", func(t *testing.T) {
+		c := newConversation(t, v1.AnalysisSandbox_StatsPython)
+		if _, _, err := c.send("hello"); err != nil {
+			t.Fatal(err)
+		}
+		m := c.message(v1.AnalysisChatMessage_Agent, "try this")
+		m.InReplyTo = 1
+		m.Proposal = &v1.AnalysisChatMessage_Proposal{BaseRevision: 1, Sandbox: v1.AnalysisSandbox_StatsPython, Reasons: []*v1.AnalysisChatMessage_Proposal_Reason{
+			{Part: v1.AnalysisSpec_Measure, Key: "measure", Why: "The studies report arm counts."},
+			{Part: v1.AnalysisSpec_Step, Key: "pool", Param: "method", Why: "The studies differ in setting."},
+		}}
+		if err := c.as.ReplyAnalysisChatMessage(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		got := c.list(1)
+		if len(got) != 1 || !proto.Equal(got[0].GetProposal(), m.GetProposal()) {
+			t.Errorf("list = %v, want the reply with proposal %v", got, m.GetProposal())
 		}
 	})
 

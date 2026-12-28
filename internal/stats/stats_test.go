@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
@@ -15,14 +16,27 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// fakeClient records the one call it takes, and answers a describe with
-// status.
+// fakeClient records the one call it takes, answers a describe with status,
+// and an execute with run.
 type fakeClient struct {
 	id, signal, workflow string
 	signalArg, input     any
 	options              client.StartWorkflowOptions
 	status               enums.WorkflowExecutionStatus
+	run                  client.WorkflowRun
 	err                  error
+}
+
+// fakeRun is a workflow run that returns result, or err.
+type fakeRun struct {
+	client.WorkflowRun
+	result []byte
+	err    error
+}
+
+func (r fakeRun) Get(_ context.Context, valuePtr any) error {
+	*valuePtr.(*[]byte) = r.result
+	return r.err
 }
 
 func (s *fakeClient) SignalWithStartWorkflow(_ context.Context, id, signal string, signalArg any, options client.StartWorkflowOptions, workflow any, args ...any) (client.WorkflowRun, error) {
@@ -38,7 +52,7 @@ func (s *fakeClient) ExecuteWorkflow(_ context.Context, options client.StartWork
 	if len(args) == 1 {
 		s.input = args[0]
 	}
-	return nil, s.err
+	return s.run, s.err
 }
 
 func (s *fakeClient) DescribeWorkflowExecution(_ context.Context, id, _ string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
@@ -152,6 +166,43 @@ func TestWorkers_Gone(t *testing.T) {
 			}
 			if c.id != "analysis/analysis:1" {
 				t.Errorf("described %q, want analysis/analysis:1", c.id)
+			}
+		})
+	}
+}
+
+func TestWorkers_ListAnalysisCalls(t *testing.T) {
+	pool := &v1.AnalysisCall{Call: "pool", Reads: "Pool {effect_sizes}, {method}", Params: []*v1.AnalysisCall_Param{
+		{Name: "effect_sizes", Required: true, Refers: "effect_sizes"},
+		{Name: "method", DefaultValue: "fixed", Choices: []*v1.AnalysisCall_Param_Choice{{Value: "fixed", Reads: "with one true effect"}}},
+	}}
+	cases := []struct {
+		name      string
+		startErr  error
+		result    string
+		resultErr error
+		want      []*v1.AnalysisCall
+		wantErr   bool
+	}{
+		{"success - the registry", nil, `{"items":[{"call":"pool","reads":"Pool {effect_sizes}, {method}","params":[{"name":"effect_sizes","required":true,"refers":"effect_sizes"},{"name":"method","defaultValue":"fixed","choices":[{"value":"fixed","reads":"with one true effect"}]}]}]}`, nil, []*v1.AnalysisCall{pool}, false},
+		{"success - a field another contract version sends is dropped", nil, `{"items":[{"call":"pool","params":[{"name":"method","oneOf":["fixed"]}]}]}`, nil, []*v1.AnalysisCall{{Call: "pool", Params: []*v1.AnalysisCall_Param{{Name: "method"}}}}, false},
+		{"success - an empty registry", nil, `{}`, nil, nil, false},
+		{"error - Temporal refuses", errors.New("unavailable"), "", nil, nil, true},
+		{"error - the workflow fails", nil, "", errors.New("no worker"), nil, true},
+		{"error - not JSON", nil, `calls`, nil, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeClient{run: fakeRun{result: []byte(tc.result), err: tc.resultErr}, err: tc.startErr}
+			got, err := (&Workers{Client: c, TaskQueue: "stats"}).ListAnalysisCalls(t.Context())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ListAnalysisCalls = %v, want error %v", err, tc.wantErr)
+			}
+			if c.workflow != "stats.v1.ListCalls" || c.options.TaskQueue != "stats" || c.input != nil {
+				t.Errorf("call = %+v %s %v, want stats.v1.ListCalls on stats with no input", c.options, c.workflow, c.input)
+			}
+			if !slices.EqualFunc(got, tc.want, func(a, b *v1.AnalysisCall) bool { return proto.Equal(a, b) }) {
+				t.Errorf("calls = %v, want %v", got, tc.want)
 			}
 		})
 	}

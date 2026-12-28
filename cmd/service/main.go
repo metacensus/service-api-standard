@@ -136,7 +136,7 @@ func run(logger *slog.Logger) int {
 			return 1
 		}
 		defer workers.Close()
-		agent, runner = workers, workers
+		agent, runner, svc.Calls = workers, workers, workers
 		reaper := &analysis.Reaper{Analyses: postgres.NewAnalyses(pool), Workflows: workers, Now: svc.Now, Logger: logger}
 		var reaping sync.WaitGroup
 		reaping.Go(func() { reaper.Run(ctx) })
