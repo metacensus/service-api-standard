@@ -93,7 +93,7 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 	m.Recorded = timestamppb.Now()
 	switch err := reviews.CreateMethodology(ctx, m); {
 	case err == nil:
-		log.Info("review seed: methodology created", slog.String("event", "review_seed_methodology"), slog.String("id", m.GetId()))
+		log.InfoContext(ctx, "review seed: methodology created", slog.String("event", "review_seed_methodology"), slog.String("id", m.GetId()))
 	case store.KindOf(err) == store.AlreadyExists:
 		held, err := reviews.GetMethodology(ctx, m.GetId())
 		if err != nil {
@@ -101,9 +101,9 @@ func LoadMethodology(ctx context.Context, name string, reviews store.Reviews, lo
 		}
 		held.Recorded = nil
 		if !proto.Equal(held, want) {
-			log.Warn("review seed: held methodology differs from the embedded file; a change needs a new id", slog.String("event", "review_seed_methodology_differs"), slog.String("id", m.GetId()))
+			log.WarnContext(ctx, "review seed: held methodology differs from the embedded file; a change needs a new id", slog.String("event", "review_seed_methodology_differs"), slog.String("id", m.GetId()))
 		}
-		log.Info("review seed: methodology held", slog.String("event", "review_seed_methodology_held"), slog.String("id", m.GetId()))
+		log.InfoContext(ctx, "review seed: methodology held", slog.String("event", "review_seed_methodology_held"), slog.String("id", m.GetId()))
 	default:
 		return nil, fmt.Errorf("review seed %s: methodology: %w", name, err)
 	}
@@ -127,7 +127,7 @@ func Start(ctx context.Context, name string, records Records, papers Papers, rev
 	}
 	finished := make(chan struct{})
 	if author == "" {
-		log.Warn("review seed: REVIEW_SEED_AUTHOR is unset; seeding no questions", slog.String("event", "review_seed_no_author"))
+		log.WarnContext(ctx, "review seed: REVIEW_SEED_AUTHOR is unset; seeding no questions", slog.String("event", "review_seed_no_author"))
 		close(finished)
 		return finished, nil
 	}
@@ -140,18 +140,18 @@ func Start(ctx context.Context, name string, records Records, papers Papers, rev
 			done, err := loadQuestions(ctx, datasets[name], m.GetId(), author, records, papers, reviews, log)
 			if errors.Is(err, errUnknownAuthor) {
 				if !warned {
-					log.Warn("review seed: REVIEW_SEED_AUTHOR names no user yet; retrying", slog.String("event", "review_seed_author_unknown"), slog.String("author", author))
+					log.WarnContext(ctx, "review seed: REVIEW_SEED_AUTHOR names no user yet; retrying", slog.String("event", "review_seed_author_unknown"), slog.String("author", author))
 					warned = true
 				}
 			} else if err != nil {
-				log.Warn("review seed: questions not loaded", slog.String("event", "review_seed_retry"), slog.String("error", err.Error()))
+				log.WarnContext(ctx, "review seed: questions not loaded", slog.String("event", "review_seed_retry"), slog.String("error", err.Error()))
 			}
 			if done {
 				return
 			}
 			select {
 			case <-ctx.Done():
-				log.Warn("review seed: gave up waiting for the topic", slog.String("event", "review_seed_gave_up"), slog.String("topic", datasets[name].topic))
+				log.WarnContext(ctx, "review seed: gave up waiting for the topic", slog.String("event", "review_seed_gave_up"), slog.String("topic", datasets[name].topic))
 				return
 			case <-time.After(interval):
 			}
@@ -282,6 +282,6 @@ func loadQuestions(ctx context.Context, ds dataset, methodologyID, author string
 		have[text] = true
 		created++
 	}
-	log.Info("review seed: questions held", slog.String("event", "review_seed_questions"), slog.String("topic_id", topicID), slog.Int("created", created))
+	log.InfoContext(ctx, "review seed: questions held", slog.String("event", "review_seed_questions"), slog.String("topic_id", topicID), slog.Int("created", created))
 	return true, nil
 }

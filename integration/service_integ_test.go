@@ -413,7 +413,7 @@ func (c *client) exchange(method, path, token, refresh string, body []byte) (int
 	if refresh != "" {
 		req.AddCookie(&http.Cookie{Name: refreshCookieName, Value: refresh})
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{}).Do(req) // bounded by the request's context
 	if err != nil {
 		c.t.Fatalf("%s %s: %v", method, path, err)
 	}

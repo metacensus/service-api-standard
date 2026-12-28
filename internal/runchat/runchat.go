@@ -8,8 +8,10 @@ package runchat
 import (
 	"context"
 	"log/slog"
+	"os"
 	"time"
 
+	"github.com/metacensus/library-api/go/kit"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/service"
@@ -35,7 +37,7 @@ type Config struct {
 	// none.
 	Agent Agent
 	// Logger records the failures the service does not answer; defaults to
-	// slog.Default.
+	// kit.NewLogger on stderr.
 	Logger *slog.Logger
 }
 
@@ -47,7 +49,7 @@ type Routes struct {
 
 func New(cfg Config) *Routes {
 	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
+		cfg.Logger = kit.NewLogger(os.Stderr)
 	}
 	return &Routes{cfg: cfg}
 }

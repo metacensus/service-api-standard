@@ -8,6 +8,9 @@ The MetaCensus API over Postgres. It implements [`metacensus/library-api`](https
 
 - **`/metacensus/api/v1/…`** — the contract's authenticated surface; its route manifest is `go/server/routes` in `metacensus/library-api`.
 - **`GET /healthz`** — liveness for the container runtime, outside the prefix; it touches neither Postgres nor Valkey.
+- **`GET /readyz`** — readiness, outside the prefix: 200 while Postgres answers a ping within 2 seconds, else 503 naming `postgres`.
+
+Every response carries `X-Request-Id`: the caller's, when it is 1 to 128 of `A-Za-z0-9._-`, or one minted. The service logs JSON to stdout through library-api's `go/kit`: one `access` line per request, naming its route by pattern and its `request_id`, and an `error response` line with the cause of each 5xx. A workflow started on Temporal carries the request id to the workers.
 
 ## Configuration
 

@@ -62,7 +62,7 @@ func (s *Sweeper) sweep(ctx context.Context) {
 	for {
 		page, err := s.Messages.ListUnansweredRunChatMessages(ctx, from, to, after, sweepPage)
 		if err != nil {
-			s.Logger.Warn("the unanswered run chat messages were not listed", slog.String("event", "run_chat_sweep_unlisted"), slog.String("error", err.Error()))
+			s.Logger.WarnContext(ctx, "the unanswered run chat messages were not listed", slog.String("event", "run_chat_sweep_unlisted"), slog.String("error", err.Error()))
 			return
 		}
 		for _, record := range page {

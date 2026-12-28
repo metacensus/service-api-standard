@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/metacensus/library-api/go/auth"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/service"
@@ -50,39 +49,36 @@ var admitted = func() map[string]string {
 }()
 
 // Mount registers go/service's handlers with Routes in place of Served, and
-// RunChat, when set, in place of ServedRunChat, each behind the same session
-// middleware. Sessions must be the one Handlers was built with.
+// RunChat, when set, in place of ServedRunChat. The routes served here pass
+// through Handlers' gate, as every route Handlers registers does.
 type Mount struct {
 	Handlers *service.Handlers
 	Routes   *Routes
 	// RunChat serves ServedRunChat; nil leaves them to go/service.
-	RunChat  apiserver.RunChatRoutes
-	Sessions auth.Sessions
+	RunChat apiserver.RunChatRoutes
 	// Admit, when set, wraps each analysis, run and run chat route, outside the
-	// session middleware, given the route's RPC: worker.Admission.Middleware.
+	// gate, given the route's RPC: worker.Admission.Middleware.
 	Admit func(rpc string) func(http.Handler) http.Handler
 }
 
 func (m Mount) Register(mux apiserver.Mux, rt *apiserver.Runtime) {
-	mw := auth.Middleware(m.Sessions)
 	replaced := maps.Clone(servedAnalysis)
 	if m.RunChat != nil {
 		maps.Copy(replaced, servedRunChat)
 	}
 	m.Handlers.Register(only{inner: mux, set: replaced, served: false, admit: m.Admit}, rt)
-	apiserver.RegisterAnalysisRoutes(only{inner: mux, set: servedAnalysis, served: true, mw: mw, admit: m.Admit}, rt, m.Routes)
+	apiserver.RegisterAnalysisRoutes(m.Handlers.Gate(only{inner: mux, set: servedAnalysis, served: true, admit: m.Admit}, rt), rt, m.Routes)
 	if m.RunChat != nil {
-		apiserver.RegisterRunChatRoutes(only{inner: mux, set: servedRunChat, served: true, mw: mw, admit: m.Admit}, rt, m.RunChat)
+		apiserver.RegisterRunChatRoutes(m.Handlers.Gate(only{inner: mux, set: servedRunChat, served: true, admit: m.Admit}, rt), rt, m.RunChat)
 	}
 }
 
-// only forwards the routes that are, or are not, in set, each behind mw when
-// it is set, and an analysis, run or run chat route behind admit outside it.
+// only forwards the routes that are, or are not, in set, an analysis, run or
+// run chat route behind admit.
 type only struct {
 	inner  apiserver.Mux
 	set    map[string]bool
 	served bool
-	mw     func(http.Handler) http.Handler
 	admit  func(rpc string) func(http.Handler) http.Handler
 }
 
@@ -90,9 +86,6 @@ func (o only) Method(method, pattern string, handler http.Handler) {
 	key := method + " " + pattern
 	if o.set[key] != o.served {
 		return
-	}
-	if o.mw != nil {
-		handler = o.mw(handler)
 	}
 	if rpc, ok := admitted[key]; ok && o.admit != nil {
 		handler = o.admit(rpc)(handler)

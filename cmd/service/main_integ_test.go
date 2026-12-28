@@ -890,8 +890,9 @@ func TestServiceConfig_StoreDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	valkeyClient, stop := valkeytest.Outage(t)
-	cfg := serviceConfig(pgtest.Fresh(t), valkeyClient, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
-	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler)).Handler())
+	pool := pgtest.Fresh(t)
+	cfg := serviceConfig(pool, valkeyClient, &config.Config{AllowedOrigins: []string{origin}, InstitutionKey: institution, InstitutionRPID: rpID}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
+	ts := httptest.NewServer(server.New(0, api(cfg, nil, nil, nil, nil, nil, slog.New(slog.DiscardHandler)), slog.New(slog.DiscardHandler), postgresReady(pool)).Handler())
 	t.Cleanup(ts.Close)
 
 	me := signtest.New(t, rpID, origin)
@@ -925,6 +926,16 @@ func TestServiceConfig_StoreDown(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("GET /healthz = %d, want 200", resp.StatusCode)
+		}
+	})
+	t.Run("success - ready while Postgres answers", func(t *testing.T) {
+		resp, err := ts.Client().Get(ts.URL + "/readyz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET /readyz = %d, want 200", resp.StatusCode)
 		}
 	})
 }

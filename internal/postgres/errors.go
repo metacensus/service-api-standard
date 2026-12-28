@@ -1,11 +1,7 @@
 package postgres
 
 import (
-	"context"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -14,12 +10,9 @@ import (
 	"github.com/metacensus/library-api/go/store"
 )
 
-// kindOf is the one place a driver error becomes a store.Kind; "" means the
-// error is not one the contract names.
-func kindOf(err error) store.Kind {
-	if k := store.KindOf(err); k != "" {
-		return k
-	}
+// driverKind is the Postgres driver's table: the store.Kind a pgx error
+// names, or "" for none. store.Wrap holds the rules every backend shares.
+func driverKind(err error) store.Kind {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return store.NotFound
 	}
@@ -38,25 +31,20 @@ func kindOf(err error) store.Kind {
 		return ""
 	}
 	var connErr *pgconn.ConnectError
-	var netErr net.Error
-	if errors.As(err, &connErr) || errors.As(err, &netErr) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, puddle.ErrClosedPool) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if errors.As(err, &connErr) || errors.Is(err, puddle.ErrClosedPool) {
 		return store.Unavailable
 	}
 	return ""
 }
 
-// fail attaches op to a driver error for logs, keeping its Kind; refusals
-// raised here pass through as they are.
+// fail classifies a driver error from op through store.Wrap: a refusal raised
+// here passes through as it is, and any other error carries op for logs.
 func fail(op string, err error) error {
-	switch err.(type) {
-	case nil, store.Kind, *store.Error:
-		return err
-	}
-	if k := kindOf(err); k != "" {
-		return store.Errf(k, op, err)
-	}
-	return fmt.Errorf("%s: %w", op, err)
+	return store.Wrap(op, err, driverKind)
+}
+
+// kindOf is the store.Kind fail gives err; "" means the error is not one the
+// contract names.
+func kindOf(err error) store.Kind {
+	return store.KindOf(fail("", err))
 }

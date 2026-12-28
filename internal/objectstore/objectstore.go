@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -18,6 +17,8 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/metacensus/library-api/go/kit"
+	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/store"
 )
 
@@ -109,7 +110,8 @@ func (b *Bytes) GetBytes(ctx context.Context, sha256 string) ([]byte, error) {
 		return nil, fmt.Errorf("GetBytes: %w", err)
 	}
 	defer out.Body.Close()
-	body, err := io.ReadAll(out.Body)
+	// A stored object is one upload, which the API capped on its way in.
+	body, err := kit.ReadAll(out.Body, apiserver.DefaultMaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("GetBytes: %w", err)
 	}
@@ -252,10 +254,10 @@ func (s *Sweeper) Run(ctx context.Context) {
 	for {
 		deleted, err := s.Bytes.Sweep(ctx, s.Bytes.now().Add(-Grace))
 		if deleted > 0 {
-			s.Logger.Info("unnamed file bytes were deleted", slog.String("event", "file_bytes_swept"), slog.Int("deleted", deleted))
+			s.Logger.InfoContext(ctx, "unnamed file bytes were deleted", slog.String("event", "file_bytes_swept"), slog.Int("deleted", deleted))
 		}
 		if err != nil && ctx.Err() == nil {
-			s.Logger.Warn("the files bucket was not swept whole", slog.String("event", "file_bytes_unswept"), slog.String("error", err.Error()))
+			s.Logger.WarnContext(ctx, "the files bucket was not swept whole", slog.String("event", "file_bytes_unswept"), slog.String("error", err.Error()))
 		}
 		select {
 		case <-ctx.Done():

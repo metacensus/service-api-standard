@@ -15,7 +15,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/metacensus/library-api/go/kit"
 )
+
+// reviewBodyBytes bounds a TokenReview's answer, a few hundred bytes of
+// status.
+const reviewBodyBytes = 1 << 20
 
 // serviceAccountDir is where the kubelet mounts the API pod's own token and
 // the cluster's CA.
@@ -111,7 +117,7 @@ func (tr *TokenReview) Review(ctx context.Context, token string) (string, error)
 		return "", fmt.Errorf("worker: TokenReview answered %s", resp.Status)
 	}
 	var got tokenReview
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+	if err := kit.Decode(resp.Body, reviewBodyBytes, &got); err != nil {
 		return "", fmt.Errorf("worker: TokenReview: %w", err)
 	}
 	if !got.Status.Authenticated || !slices.Contains(got.Status.Audiences, tr.Audience) {

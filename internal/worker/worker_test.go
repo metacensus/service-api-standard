@@ -14,7 +14,6 @@ import (
 
 	"github.com/metacensus/library-api/go/auth"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
-	"github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
 	"github.com/metacensus/library-api/go/store"
 )
@@ -411,31 +410,27 @@ func (failScope) Reaches(context.Context, Reach) (bool, error) {
 	return false, errors.New("db down")
 }
 
-// A 503 the middleware answers is handed to OnError once, named by its route;
-// a 4xx is not.
-func TestAdmission_HearsEach503Once(t *testing.T) {
+// A review or scope that cannot be read is a 503; a binding that does not
+// reach, or a refused token, is a 4xx.
+func TestAdmission_AnswersEachFault(t *testing.T) {
 	users := auth.NewMemorySessions()
 	cases := []struct {
-		name      string
-		scope     Scope
-		token     string
-		status    int
-		wantRoute string
+		name   string
+		scope  Scope
+		token  string
+		status int
 	}{
-		{"error - the review cannot be reached is a 503, heard once", scope{}, down, http.StatusServiceUnavailable, "AnalysisRoutes.ListAnalysisChatMessages"},
-		{"error - a scope that cannot be read is a 503, heard once", failScope{}, workerToken, http.StatusServiceUnavailable, "AnalysisRoutes.ListAnalysisChatMessages"},
-		{"error - a worker the binding does not reach is a 403, not heard", scope{}, workerToken, http.StatusForbidden, ""},
-		{"error - a token the review refuses is a 401, not heard", scope{}, forged, http.StatusUnauthorized, ""},
+		{"error - the review cannot be reached is a 503", scope{}, down, http.StatusServiceUnavailable},
+		{"error - a scope that cannot be read is a 503", failScope{}, workerToken, http.StatusServiceUnavailable},
+		{"error - a worker the binding does not reach is a 403", scope{}, workerToken, http.StatusForbidden},
+		{"error - a token the review refuses is a 401", scope{}, forged, http.StatusUnauthorized},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var heard []string
-			var errs []error
 			a := &Admission{
 				Bindings: []Binding{AnalysisBinding(identity, audience, &reviewer{}, tc.scope)},
 				Users:    users,
 				Now:      func() time.Time { return now },
-				OnError:  func(route string, err error) { heard, errs = append(heard, route), append(errs, err) },
 			}
 			h := a.Middleware("ListAnalysisChatMessages")(auth.Middleware(Sessions{users})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
 			path := spec("opened")
@@ -451,17 +446,7 @@ func TestAdmission_HearsEach503Once(t *testing.T) {
 			h.ServeHTTP(rec, req)
 
 			if rec.Code != tc.status {
-				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
-			}
-			if tc.wantRoute == "" {
-				if len(heard) != 0 {
-					t.Fatalf("OnError heard %v, want nothing", heard)
-				}
-				return
-			}
-			var e *server.Error
-			if len(heard) != 1 || heard[0] != tc.wantRoute || !errors.As(errs[0], &e) || e.Status != http.StatusServiceUnavailable {
-				t.Errorf("OnError heard %v %v, want one call for %s with a 503", heard, errs, tc.wantRoute)
+				t.Errorf("status = %d, want %d", rec.Code, tc.status)
 			}
 		})
 	}

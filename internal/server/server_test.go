@@ -18,6 +18,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/metacensus/library-api/go/auth"
+	"github.com/metacensus/library-api/go/kit"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	apiserver "github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
@@ -49,8 +50,8 @@ func TestServer_Handler(t *testing.T) {
 			method:     http.MethodGet,
 			path:       "/healthz",
 			wantStatus: http.StatusOK,
-			wantBody:   `{"ok":true}`,
-			wantLog:    `"event":"request_completed"`,
+			wantBody:   "ok",
+			wantLog:    `"msg":"access"`,
 		},
 		{
 			name:       "success - api healthcheck is reachable under the prefix",
@@ -88,7 +89,7 @@ func TestServer_Handler(t *testing.T) {
 			method:     http.MethodGet,
 			path:       routes.Prefix + "/boom",
 			wantStatus: http.StatusInternalServerError,
-			wantLog:    `"event":"request_panicked"`,
+			wantLog:    `"msg":"error response"`,
 		},
 	}
 	for _, tt := range tests {
@@ -333,8 +334,9 @@ func (f faultingTopics) CreateTopic(context.Context, *v1.TopicCreateRequest) (*v
 	return nil, f.err
 }
 
-// Each 5xx a generated route answers is logged once, with the route, status,
-// code and error behind it and nothing of the request; a 4xx logs nothing.
+// Each 5xx a generated route answers is logged once at error, with the status
+// and error behind it and nothing of the request, beside its access line,
+// which names the route by its pattern; a 4xx logs no error line.
 func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 	const (
 		bodyMarker = "body-marker-9f3a"
@@ -348,7 +350,6 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 		body       string
 		wantStatus int
 		wantRoute  string
-		wantCode   string
 		wantError  string
 	}{
 		{
@@ -358,8 +359,7 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 			path:       routes.Prefix + "/topic",
 			body:       `{"content":{"name":"` + bodyMarker + `"},"userSignature":{}}`,
 			wantStatus: http.StatusInternalServerError,
-			wantRoute:  "TopicRoutes.CreateTopic",
-			wantCode:   "internal",
+			wantRoute:  "POST " + routes.Prefix + "/topic",
 			wantError:  "connection refused",
 		},
 		{
@@ -368,19 +368,18 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 			method:     http.MethodGet,
 			path:       routes.Prefix + "/topic/" + pathMarker,
 			wantStatus: http.StatusServiceUnavailable,
-			wantRoute:  "TopicRoutes.GetTopic",
-			wantCode:   "unavailable",
+			wantRoute:  "GET " + routes.Prefix + "/topic/{topicId}",
 			wantError:  "store down",
 		},
 		{
-			name:       "error - a 4xx logs no request_failed line",
+			name:       "error - a 4xx logs no error line",
 			err:        &apiserver.Error{Status: http.StatusNotFound, Code: routes.CodeNotFound, Message: "no such topic"},
 			method:     http.MethodGet,
 			path:       routes.Prefix + "/topic/" + pathMarker,
 			wantStatus: http.StatusNotFound,
 		},
 		{
-			name:       "error - a 4xx on a write logs no request_failed line",
+			name:       "error - a 4xx on a write logs no error line",
 			err:        &apiserver.Error{Status: http.StatusConflict, Code: routes.CodeStaleRevision, Message: "stale"},
 			method:     http.MethodPost,
 			path:       routes.Prefix + "/topic",
@@ -408,41 +407,130 @@ func TestServer_LogsTheErrorBehindEach5xx(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, tt.wantStatus, b)
 			}
 
-			var failed []map[string]any
+			var failed, access []map[string]any
 			for _, line := range strings.Split(strings.TrimSpace(h.logs.String()), "\n") {
+				for _, leaked := range []string{bodyMarker, pathMarker} {
+					if strings.Contains(line, leaked) {
+						t.Errorf("a log line carries the request's %q: %s", leaked, line)
+					}
+				}
 				var entry map[string]any
 				if err := json.Unmarshal([]byte(line), &entry); err != nil {
 					t.Fatalf("log line %q: %v", line, err)
 				}
-				if entry["event"] == "request_failed" {
+				switch entry["msg"] {
+				case "error response":
 					failed = append(failed, entry)
+				case "access":
+					access = append(access, entry)
 				}
 			}
 
 			if tt.wantRoute == "" {
 				if len(failed) != 0 {
-					t.Fatalf("request_failed lines = %v, want none", failed)
+					t.Fatalf("error lines = %v, want none", failed)
 				}
 				return
 			}
-			if len(failed) != 1 {
-				t.Fatalf("request_failed lines = %v, want exactly one", failed)
+			if len(failed) != 1 || len(access) != 1 {
+				t.Fatalf("error lines = %v, access lines = %v, want one of each", failed, access)
 			}
 			got := failed[0]
-			if got["level"] != "ERROR" || got["route"] != tt.wantRoute || got["status"] != float64(tt.wantStatus) || got["code"] != tt.wantCode {
-				t.Errorf("line = %v, want ERROR on %s with status %d and code %s", got, tt.wantRoute, tt.wantStatus, tt.wantCode)
+			if got["level"] != "ERROR" || got["status"] != float64(tt.wantStatus) || got["request_id"] != access[0]["request_id"] {
+				t.Errorf("line = %v, want ERROR with status %d and the access line's request id", got, tt.wantStatus)
 			}
-			if msg, _ := got["error"].(string); !strings.Contains(msg, tt.wantError) {
-				t.Errorf("error = %q, want it to contain %q", msg, tt.wantError)
+			if msg, _ := got["err"].(string); !strings.Contains(msg, tt.wantError) {
+				t.Errorf("err = %q, want it to contain %q", msg, tt.wantError)
 			}
-			line, err := json.Marshal(got)
+			if access[0]["route"] != tt.wantRoute {
+				t.Errorf("access route = %v, want %s", access[0]["route"], tt.wantRoute)
+			}
+		})
+	}
+}
+
+// Each request writes one access line, naming the route by the pattern it
+// matched and carrying the request id the response echoes: the caller's, when
+// it sends a well-formed one, or one minted.
+func TestServer_AccessLog(t *testing.T) {
+	const pathMarker = "path-marker-4c1d"
+	tests := []struct {
+		name      string
+		path      string
+		inbound   string
+		wantRoute string
+		wantID    string
+	}{
+		{"success - a route names its pattern, not its path", routes.Prefix + "/topic/" + pathMarker, "", "GET " + routes.Prefix + "/topic/{topicId}", ""},
+		{"success - the caller's request id is kept", routes.Prefix + "/healthcheck", "caller-id-1", "GET " + routes.Prefix + "/healthcheck", "caller-id-1"},
+		{"success - a malformed request id is replaced", "/healthz", "not an id", "GET /healthz", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			req, err := http.NewRequest(http.MethodGet, h.http.URL+tt.path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, leaked := range []string{bodyMarker, pathMarker} {
-				if strings.Contains(string(line), leaked) {
-					t.Errorf("line carries the request's %q: %s", leaked, line)
+			if tt.inbound != "" {
+				req.Header.Set(kit.RequestIDHeader, tt.inbound)
+			}
+			resp, err := h.http.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			echoed := resp.Header.Get(kit.RequestIDHeader)
+			if echoed == "" || (tt.wantID != "" && echoed != tt.wantID) || echoed == tt.inbound && tt.wantID == "" {
+				t.Errorf("%s = %q, want %q or a minted one", kit.RequestIDHeader, echoed, tt.wantID)
+			}
+
+			var access []map[string]any
+			for _, line := range strings.Split(strings.TrimSpace(h.logs.String()), "\n") {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("log line %q: %v", line, err)
 				}
+				if entry["msg"] == "access" {
+					access = append(access, entry)
+				}
+			}
+			if len(access) != 1 {
+				t.Fatalf("access lines = %v, want exactly one", access)
+			}
+			got := access[0]
+			if got["route"] != tt.wantRoute || got["request_id"] != echoed {
+				t.Errorf("access line = %v, want route %s and request_id %s", got, tt.wantRoute, echoed)
+			}
+			if strings.Contains(h.logs.String(), pathMarker) {
+				t.Errorf("the log carries the raw path: %s", h.logs.String())
+			}
+		})
+	}
+}
+
+// /readyz answers 200 while every check passes, and 503 naming the one that
+// fails; /healthz answers 200 either way.
+func TestServer_Readiness(t *testing.T) {
+	down := kit.Check{Name: "postgres", Timeout: time.Second, Ping: func(context.Context) error { return errors.New("connection refused") }}
+	up := kit.Check{Name: "postgres", Timeout: time.Second, Ping: func(context.Context) error { return nil }}
+	tests := []struct {
+		name       string
+		check      kit.Check
+		path       string
+		wantStatus int
+		wantBody   string
+	}{
+		{"success - ready while the check passes", up, "/readyz", http.StatusOK, "ok"},
+		{"error - not ready while the check fails", down, "/readyz", http.StatusServiceUnavailable, "postgres"},
+		{"success - live while the check fails", down, "/healthz", http.StatusOK, "ok"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, nil, tt.check)
+			status, body := h.do(http.MethodGet, tt.path)
+			if status != tt.wantStatus || !strings.Contains(body, tt.wantBody) {
+				t.Errorf("GET %s = %d %q, want %d containing %q", tt.path, status, body, tt.wantStatus, tt.wantBody)
 			}
 		})
 	}

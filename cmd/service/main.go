@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/metacensus/library-api/go/auth"
 	"github.com/metacensus/library-api/go/doi"
+	"github.com/metacensus/library-api/go/kit"
 	"github.com/metacensus/library-api/go/pubmed"
 	"github.com/metacensus/library-api/go/service"
 	"github.com/metacensus/library-api/go/signing"
@@ -41,10 +42,12 @@ const (
 	bootTimeout = 30 * time.Second
 	// providerTimeout bounds a request to a publication provider, PubMed or doi.org.
 	providerTimeout = 10 * time.Second
+	// readyTimeout bounds /readyz's ping of Postgres.
+	readyTimeout = 2 * time.Second
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := kit.NewLogger(os.Stdout)
 	os.Exit(run(logger))
 }
 
@@ -156,7 +159,7 @@ func run(logger *slog.Logger) int {
 			}()
 		}
 	}
-	if err := server.New(cfg.Port, api(svc, analysisWorker, runChatWorker, agent, runner, runChat, logger), logger).Run(ctx); err != nil {
+	if err := server.New(cfg.Port, api(svc, analysisWorker, runChatWorker, agent, runner, runChat, logger), logger, postgresReady(pool)).Run(ctx); err != nil {
 		logger.Error("server stopped", slog.String("error", err.Error()))
 		return 1
 	}
@@ -187,12 +190,12 @@ func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config,
 		APIKey:  cfg.NCBIAPIKey,
 		Tool:    "service-api-standard",
 		// A hung NCBI fails the request instead of holding it.
-		HTTPClient: &http.Client{Timeout: providerTimeout},
+		HTTPClient: kit.NewClient(providerTimeout),
 		Wait:       pace(store, "pubmed", perSecond, cfg.Replicas, logger),
 	})
 	doiProvider := doi.New(doi.Config{
 		BaseURL:    doiBase,
-		HTTPClient: &http.Client{Timeout: providerTimeout},
+		HTTPClient: kit.NewClient(providerTimeout),
 		Wait:       pace(store, "doi", doiRate, cfg.Replicas, logger),
 	})
 	now := time.Now
@@ -254,7 +257,7 @@ func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agen
 		bindings = append(bindings, *runChatWorker)
 	}
 	if len(bindings) > 0 {
-		admit = (&worker.Admission{Bindings: bindings, Users: svc.Sessions, OnError: server.LogFault(logger)}).Middleware
+		admit = (&worker.Admission{Bindings: bindings, Users: svc.Sessions}).Middleware
 		svc.Sessions = worker.WithWorker(svc.Sessions)
 		svc.Store = worker.Members{Store: svc.Store}
 	}
@@ -263,7 +266,6 @@ func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agen
 	return analysis.Mount{
 		Handlers: handlers,
 		RunChat:  runchat.New(runchat.Config{Handlers: handlers, Agent: runChat, Logger: logger}),
-		Sessions: svc.Sessions,
 		Admit:    admit,
 		Routes: analysis.New(analysis.Config{
 			Store:    svc.Store,
@@ -276,6 +278,12 @@ func api(svc service.Config, analysisWorker, runChatWorker *worker.Binding, agen
 			Logger:   logger,
 		}),
 	}
+}
+
+// postgresReady is /readyz's check: the pool answers a ping within
+// readyTimeout.
+func postgresReady(pool *pgxpool.Pool) kit.Check {
+	return kit.Check{Name: "postgres", Timeout: readyTimeout, Ping: pool.Ping}
 }
 
 func storeOptions(cfg *config.Config) []postgres.Option {

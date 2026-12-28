@@ -10,9 +10,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/metacensus/library-api/go/auth"
+	"github.com/metacensus/library-api/go/kit"
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	"github.com/metacensus/library-api/go/server"
 	"github.com/metacensus/library-api/go/server/routes"
@@ -37,7 +39,7 @@ type Config struct {
 	// none.
 	Agent Agent
 	// Logger records the failures the service does not answer; defaults to
-	// slog.Default.
+	// kit.NewLogger on stderr.
 	Logger *slog.Logger
 	// Worker is the caller the service binds to every Analysis it starts, the
 	// one UpdateAnalysis admits; empty binds none. One identity serves every
@@ -76,7 +78,7 @@ func New(cfg Config) *Routes {
 		cfg.Now = time.Now
 	}
 	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
+		cfg.Logger = kit.NewLogger(os.Stderr)
 	}
 	return &Routes{cfg: cfg}
 }
@@ -91,7 +93,7 @@ func (r *Routes) SendAnalysisChatMessage(ctx context.Context, req *v1.AnalysisCh
 	}
 	sandbox, err := r.cfg.Analyses.AnalysisSessionSandbox(ctx, req.GetTopicId(), req.GetAnalysisSpecId())
 	if err != nil {
-		r.cfg.Logger.Warn("the spec's session was not read",
+		r.cfg.Logger.WarnContext(ctx, "the spec's session was not read",
 			slog.String("event", "analysis_session_unread"),
 			slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
 			slog.String("error", err.Error()))
@@ -111,7 +113,7 @@ func (r *Routes) wake(parent context.Context, sandbox v1.AnalysisSandbox_Kind, r
 	wakeCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), wakeTimeout)
 	defer cancel()
 	if err := r.cfg.Agent.Wake(wakeCtx, sandbox, record); err != nil {
-		r.cfg.Logger.Warn("the spec's agent was not woken",
+		r.cfg.Logger.WarnContext(parent, "the spec's agent was not woken",
 			slog.String("event", "analysis_agent_unwoken"),
 			slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
 			slog.Uint64("seq", uint64(record.GetSeq())),
@@ -121,7 +123,7 @@ func (r *Routes) wake(parent context.Context, sandbox v1.AnalysisSandbox_Kind, r
 		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(parent), wakeTimeout)
 		defer cancelFail()
 		if ferr := r.cfg.Analyses.FailAnalysisSession(failCtx, record.GetTopicId(), record.GetAnalysisSpecId(), r.cfg.Now()); ferr != nil {
-			r.cfg.Logger.Warn("the spec's session was not marked failed",
+			r.cfg.Logger.WarnContext(parent, "the spec's session was not marked failed",
 				slog.String("event", "analysis_session_unfailed"),
 				slog.String("analysis_spec_id", record.GetAnalysisSpecId()),
 				slog.String("error", ferr.Error()))
@@ -184,7 +186,7 @@ func (r *Routes) start(ctx context.Context, record *v1.Analysis) error {
 	if perr := r.cfg.Analyses.UpdateAnalysis(ctx, r.cfg.Worker, failed); perr != nil {
 		attrs = append(attrs, slog.String("post_error", perr.Error()))
 	}
-	r.cfg.Logger.Error("the analysis's worker was not started", attrs...)
+	r.cfg.Logger.ErrorContext(ctx, "the analysis's worker was not started", attrs...)
 	return err
 }
 
