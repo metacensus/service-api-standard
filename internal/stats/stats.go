@@ -1,7 +1,8 @@
 // Package stats starts the stats workers' workflows on Temporal: a spec's
 // agent session, which each member's message signal-with-starts, one per
-// spec, and an Analysis's run, which CreateAnalysis starts, one per Analysis.
-// The sandbox names each one's workflow type.
+// spec, an Analysis's run, which CreateAnalysis starts, one per Analysis, and
+// the list of the stats library's calls, which ListAnalysisCalls runs.
+// The sandbox names a session's and an Analysis's workflow type.
 package stats
 
 import (
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	enums "go.temporal.io/api/enums/v1"
@@ -16,6 +18,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	temporallog "go.temporal.io/sdk/log"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // MessageSignal tells a session of a new message: an
@@ -50,8 +53,8 @@ type Client interface {
 	DescribeWorkflowExecution(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error)
 }
 
-// Workers is analysis.Agent, analysis.Runner and analysis.Workflows over
-// Temporal.
+// Workers is analysis.Agent, analysis.Runner, analysis.Workflows and
+// service.Calls over Temporal.
 type Workers struct {
 	Client    Client
 	TaskQueue string
@@ -134,6 +137,37 @@ func (w *Workers) Gone(ctx context.Context, analysisID string) (bool, error) {
 		return false, fmt.Errorf("stats: describe %s: %w", id, err)
 	}
 	return resp.GetWorkflowExecutionInfo().GetStatus() != enums.WORKFLOW_EXECUTION_STATUS_RUNNING, nil
+}
+
+// ListCallsWorkflow is the workflow that answers the stats library's calls:
+// it takes no input, runs no activity, and returns an AnalysisCallList as
+// JSON.
+const ListCallsWorkflow = "stats.v1.ListCalls"
+
+// listCallsTimeout bounds a ListCallsWorkflow run and the wait for it, so a
+// request fails rather than hangs when no stats worker polls the queue.
+const listCallsTimeout = 5 * time.Second
+
+// ListAnalysisCalls is service.Calls: it runs ListCallsWorkflow and decodes
+// its list. The service and the worker deploy independently, so the decoder
+// reads what both versions of the contract share and drops any field only
+// the worker's knows.
+func (w *Workers) ListAnalysisCalls(ctx context.Context) ([]*v1.AnalysisCall, error) {
+	ctx, cancel := context.WithTimeout(ctx, listCallsTimeout)
+	defer cancel()
+	run, err := w.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: w.TaskQueue, WorkflowExecutionTimeout: listCallsTimeout}, ListCallsWorkflow)
+	if err != nil {
+		return nil, fmt.Errorf("stats: start %s: %w", ListCallsWorkflow, err)
+	}
+	var raw []byte
+	if err := run.Get(ctx, &raw); err != nil {
+		return nil, fmt.Errorf("stats: %s: %w", ListCallsWorkflow, err)
+	}
+	var list v1.AnalysisCallList
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("stats: decode %s: %w", ListCallsWorkflow, err)
+	}
+	return list.GetItems(), nil
 }
 
 // RunChatWorkflow is the run chat agent's workflow type; it takes the same
