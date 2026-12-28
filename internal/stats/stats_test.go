@@ -198,8 +198,8 @@ func TestWorkers_ListAnalysisCalls(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("ListAnalysisCalls = %v, want error %v", err, tc.wantErr)
 			}
-			if c.workflow != "stats.v1.ListCalls" || c.options.TaskQueue != "stats" || c.input != nil {
-				t.Errorf("call = %+v %s %v, want stats.v1.ListCalls on stats with no input", c.options, c.workflow, c.input)
+			if c.workflow != "stats.v1.ListCalls" || c.options.TaskQueue != "stats" || c.options.WorkflowExecutionTimeout == 0 || c.input != nil {
+				t.Errorf("call = %+v %s %v, want stats.v1.ListCalls on stats, bounded, with no input", c.options, c.workflow, c.input)
 			}
 			if !slices.EqualFunc(got, tc.want, func(a, b *v1.AnalysisCall) bool { return proto.Equal(a, b) }) {
 				t.Errorf("calls = %v, want %v", got, tc.want)

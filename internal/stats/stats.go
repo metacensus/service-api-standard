@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	v1 "github.com/metacensus/library-api/go/metacensus/v1"
 	enums "go.temporal.io/api/enums/v1"
@@ -143,11 +144,18 @@ func (w *Workers) Gone(ctx context.Context, analysisID string) (bool, error) {
 // JSON.
 const ListCallsWorkflow = "stats.v1.ListCalls"
 
+// listCallsTimeout bounds a ListCallsWorkflow run and the wait for it, so a
+// request fails rather than hangs when no stats worker polls the queue.
+const listCallsTimeout = 5 * time.Second
+
 // ListAnalysisCalls is service.Calls: it runs ListCallsWorkflow and decodes
-// its list, discarding fields a worker on another version of the contract
-// sends.
+// its list. The service and the worker deploy independently, so the decoder
+// reads what both versions of the contract share and drops any field only
+// the worker's knows.
 func (w *Workers) ListAnalysisCalls(ctx context.Context) ([]*v1.AnalysisCall, error) {
-	run, err := w.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: w.TaskQueue}, ListCallsWorkflow)
+	ctx, cancel := context.WithTimeout(ctx, listCallsTimeout)
+	defer cancel()
+	run, err := w.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{TaskQueue: w.TaskQueue, WorkflowExecutionTimeout: listCallsTimeout}, ListCallsWorkflow)
 	if err != nil {
 		return nil, fmt.Errorf("stats: start %s: %w", ListCallsWorkflow, err)
 	}
