@@ -94,7 +94,10 @@ func TestMount_LogsTheErrorBehindEach5xx(t *testing.T) {
 				}
 				return
 			}
-			if len(failed) != 1 || failed[0]["status"] != float64(tt.wantStatus) || failed[0]["request_id"] == "" {
+			if len(failed) != 1 {
+				t.Fatalf("error lines = %v, want exactly one", failed)
+			}
+			if id, _ := failed[0]["request_id"].(string); failed[0]["status"] != float64(tt.wantStatus) || id == "" {
 				t.Errorf("error lines = %v, want exactly one, status %d, with its request id", failed, tt.wantStatus)
 			}
 		})
