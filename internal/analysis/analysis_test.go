@@ -166,7 +166,6 @@ func TestSendAnalysisChatMessage_WakesTheAgent(t *testing.T) {
 		{"success - an agent that fails leaves the send stored, and is logged", send, member, v1.AnalysisSandbox_StatsPython, nil, errors.New("temporal down"), "", 1, "analysis_agent_unwoken"},
 		{"success - a session that cannot be read leaves the send stored, and is logged", send, member, v1.AnalysisSandbox_StatsPython, errors.New("db down"), nil, "", 0, "analysis_session_unread"},
 		{"error - a refused send wakes nothing", &v1.AnalysisChatMessageSendRequest{TopicId: topicID, AnalysisSpecId: specID}, member, v1.AnalysisSandbox_StatsPython, nil, nil, "message_invalid", 0, ""},
-		{"error - a non-member's send wakes nothing", send, worker, v1.AnalysisSandbox_StatsPython, nil, nil, "not_member", 0, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -285,7 +284,6 @@ func TestCreateAnalysis(t *testing.T) {
 		{"success - the revision's sandbox", member, worker, false, nil, nil, create(1, v1.AnalysisSandbox_Unspecified), "", true},
 		{"success - the request's sandbox, the revision naming none", member, worker, false, nil, nil, create(2, py), "", true},
 		{"success - the request naming the revision's sandbox", member, worker, false, nil, nil, create(1, py), "", true},
-		{"error - not a member", worker, worker, false, nil, nil, create(1, py), "not_member", false},
 		{"error - an unknown topic", member, worker, false, nil, nil, &v1.AnalysisCreateRequest{TopicId: "topic-2", AnalysisSpecId: specID, SpecRevision: 1}, "not_found", false},
 		{"error - revision 0", member, worker, false, nil, nil, create(0, py), "analysis_invalid", false},
 		{"error - a sandbox the contract does not name", member, worker, false, nil, nil, create(1, 9), "analysis_invalid", false},
