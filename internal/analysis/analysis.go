@@ -138,9 +138,9 @@ var wakeTimeout = 5 * time.Second
 // before anything is stored, and a worker that does not start leaves the
 // Analysis Failed behind a 503 that carries no id.
 func (r *Routes) CreateAnalysis(ctx context.Context, req *v1.AnalysisCreateRequest) (*v1.Analysis, error) {
-	caller, merr := r.member(ctx, req.GetTopicId())
-	if merr != nil {
-		return nil, merr
+	caller, cerr := callerOf(ctx)
+	if cerr != nil {
+		return nil, cerr
 	}
 	sandbox, err := service.CheckAnalysisCreate(ctx, r.cfg.Analyses, req)
 	if err != nil {
@@ -194,26 +194,6 @@ const startTimeout = 5 * time.Second
 
 // unstarted is why an Analysis whose worker did not start failed.
 const unstarted = "the analysis could not be started. Try running it again"
-
-// member is the caller, once the caller is a member of the topic, as
-// go/service checks it.
-func (r *Routes) member(ctx context.Context, topicID string) (string, *server.Error) {
-	caller, cerr := callerOf(ctx)
-	if cerr != nil {
-		return "", cerr
-	}
-	if _, err := r.cfg.Store.GetTopic(ctx, topicID); err != nil {
-		return "", mapErr(err)
-	}
-	_, err := r.cfg.Store.GetMember(ctx, topicID, caller)
-	if store.KindOf(err) == store.NotFound {
-		return "", &server.Error{Status: http.StatusForbidden, Code: routes.CodeNotMember, Message: "only a topic's member may use this route"}
-	}
-	if err != nil {
-		return "", mapErr(err)
-	}
-	return caller, nil
-}
 
 func callerOf(ctx context.Context) (string, *server.Error) {
 	id, ok := auth.CallerFrom(ctx)
