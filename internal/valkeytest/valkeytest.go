@@ -3,9 +3,9 @@
 // Package valkeytest gives integration tests a Valkey reached through a
 // Sentinel, as the service reaches its store. One primary and its Sentinel
 // start per test binary, and Client hands each test a connection to them under
-// a prefix of its own; Outage starts a pair of the test's own, whose primary
-// the test may stop. testcontainers' Ryuk reaper removes every container when
-// the test process exits.
+// a prefix of its own, Config the settings for one; Outage starts a pair of
+// the test's own, whose primary the test may stop. testcontainers' Ryuk reaper
+// removes every container when the test process exits.
 //
 // The Sentinel shares the primary's network namespace and each listens on the
 // port this host publishes it at, so the primary's address the Sentinel names
@@ -55,12 +55,18 @@ type pair struct {
 // test's own, closed when the test ends.
 func Client(t *testing.T) *valkey.Client {
 	t.Helper()
+	return connect(t, Config(t))
+}
+
+// Config names the shared store, under a prefix of the test's own.
+func Config(t *testing.T) valkey.Config {
+	t.Helper()
 	once.Do(func() { shared, startErr = boot(context.Background()) })
 	if startErr != nil {
 		t.Fatalf("valkeytest: %v", startErr)
 	}
 	shared.logOnFailure(t)
-	return connect(t, shared)
+	return shared.config()
 }
 
 // Outage returns a connection to a store of the test's own, and stop, which
@@ -72,7 +78,7 @@ func Outage(t *testing.T) (c *valkey.Client, stop func()) {
 		t.Fatalf("valkeytest: %v", err)
 	}
 	p.logOnFailure(t)
-	c = connect(t, p)
+	c = connect(t, p.config())
 	return c, func() {
 		t.Helper()
 		if err := p.primary.Stop(context.Background(), nil); err != nil {
@@ -81,16 +87,21 @@ func Outage(t *testing.T) (c *valkey.Client, stop func()) {
 	}
 }
 
-func connect(t *testing.T, p *pair) *valkey.Client {
-	t.Helper()
-	c, err := valkey.New(valkey.Config{
+// config names p's store, under a prefix of its own.
+func (p *pair) config() valkey.Config {
+	return valkey.Config{
 		Sentinels:        []string{p.sentinelAddr},
 		MasterSet:        masterSet,
 		Password:         password,
 		SentinelUsername: sentinelUser,
 		SentinelPassword: sentinelPassword,
 		Prefix:           "test-" + rand.Text() + ":",
-	})
+	}
+}
+
+func connect(t *testing.T, cfg valkey.Config) *valkey.Client {
+	t.Helper()
+	c, err := valkey.New(cfg)
 	if err != nil {
 		t.Fatalf("valkeytest: connect: %v", err)
 	}

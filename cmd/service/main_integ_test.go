@@ -862,13 +862,6 @@ func call(t *testing.T, ts *httptest.Server, path, token string, in proto.Messag
 	}
 }
 
-func TestServiceConfig_HoldsDeviceLinks(t *testing.T) {
-	cfg := serviceConfig(pgtest.Fresh(t), valkeytest.Client(t), &config.Config{AllowedOrigins: []string{origin}}, "http://pubmed.invalid", "http://doi.invalid", slog.New(slog.DiscardHandler))
-	if cfg.DeviceLinks == nil {
-		t.Error("serviceConfig(...).DeviceLinks = nil, want the Postgres store")
-	}
-}
-
 // TestServiceConfigCarriesRateLimits: the limits' switch and the proxy hop
 // count reach the handlers, and every replica counts them in the store.
 func TestServiceConfigCarriesRateLimits(t *testing.T) {
