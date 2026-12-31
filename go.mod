@@ -7,12 +7,12 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
-	github.com/aws/smithy-go v1.32.1
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/aws/smithy-go v1.33.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/jackc/puddle/v2 v2.2.4
 	github.com/klauspost/compress v1.21.0
 	github.com/metacensus/library-api v0.85.0
-	github.com/moby/moby/api v1.56.1
+	github.com/moby/moby/api v1.57.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
 	github.com/valkey-io/valkey-go v1.0.81
