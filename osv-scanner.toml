@@ -13,3 +13,10 @@ version = "0.1.0"
 ecosystem = "Go"
 license.override = ["MIT"]
 reason = "MIT, per upstream commit 835bd8d."
+
+# Every version: library-api's root LICENSE is the GNU AGPLv3 with no "or later" notice, and the license index reads each new tag as UNKNOWN until it indexes it.
+[[PackageOverrides]]
+name = "github.com/metacensus/library-api"
+ecosystem = "Go"
+license.override = ["AGPL-3.0-only"]
+reason = "AGPL-3.0, per its root LICENSE."
