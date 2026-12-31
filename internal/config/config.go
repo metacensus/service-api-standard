@@ -94,8 +94,8 @@ type Config struct {
 	// relying party the service already knows; a seal's authenticator data binds it.
 	InstitutionRPID string
 	// Valkey is the store, found through its Sentinels, that holds sessions,
-	// login challenges, rate counts and the pacing of PubMed and doi.org. Its
-	// passwords are secrets.
+	// login challenges, key requests, rate counts and the pacing of PubMed and
+	// doi.org. Its passwords are secrets.
 	Valkey valkey.Config
 	// Replicas is how many replicas serve: while Valkey cannot answer, each
 	// paces a provider at its rate divided by Replicas.

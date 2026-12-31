@@ -6,6 +6,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"maps"
@@ -295,6 +296,13 @@ func TestServes(t *testing.T) {
 		status, _ := api.send(http.MethodGet, routes.Prefix+"/self", "", nil)
 		if status != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", status)
+		}
+	})
+
+	t.Run("error - a key request no one made is absent, from the store the service holds them in", func(t *testing.T) {
+		status, _ := api.send(http.MethodGet, routes.Prefix+"/key-request/"+base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "", nil)
+		if status != http.StatusNotFound {
+			t.Errorf("status = %d, want 404", status)
 		}
 	})
 

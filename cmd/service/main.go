@@ -1,7 +1,7 @@
 // Command service is the MetaCensus API over Postgres: it wires a
-// postgres-backed store.Store, and sessions, login challenges, rate counts and
-// provider pacing in Valkey, into metacensus/library-api's go/service and
-// serves it.
+// postgres-backed store.Store, and sessions, login challenges, key requests,
+// rate counts and provider pacing in Valkey, into metacensus/library-api's
+// go/service and serves it.
 package main
 
 import (
@@ -29,6 +29,7 @@ import (
 
 	"github.com/metacensus/service-api-standard/internal/analysis"
 	"github.com/metacensus/service-api-standard/internal/config"
+	"github.com/metacensus/service-api-standard/internal/keyrequests"
 	"github.com/metacensus/service-api-standard/internal/objectstore"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
@@ -86,6 +87,13 @@ func run(logger *slog.Logger) int {
 			slog.String("event", "institution_key_generated"), slog.String("rp_id", cfg.InstitutionRPID))
 	}
 	svc := serviceConfig(pool, store, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL, logger)
+	requests, err := keyrequests.New(cfg.Valkey, participantPolicy(cfg), svc.Now)
+	if err != nil {
+		logger.Error("refusing to start", slog.String("error", err.Error()))
+		return 1
+	}
+	defer requests.Close()
+	svc.KeyRequests = requests
 	if cfg.FilesBucket != "" {
 		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
 		if err != nil {
@@ -179,7 +187,8 @@ const doiRate = 5
 // serviceConfig is what the process serves, its records in pool and its
 // sessions, challenges, rate counts and provider pacing in store, which every
 // replica shares; pubmedBase is the NCBI endpoint its Resolver and Searcher
-// call, doiBase the doi.org endpoint its Resolver falls back to.
+// call, doiBase the doi.org endpoint its Resolver falls back to. Run sets its
+// KeyRequests, which reach the store on a connection of their own.
 func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config, pubmedBase, doiBase string, logger *slog.Logger) service.Config {
 	perSecond := rate.Limit(unkeyedRate)
 	if cfg.NCBIAPIKey != "" {
@@ -199,7 +208,7 @@ func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config,
 		Wait:       pace(store, "doi", doiRate, cfg.Replicas, logger),
 	})
 	now := time.Now
-	policy := signing.ParticipantPolicy(cfg.AllowedOrigins...)
+	policy := participantPolicy(cfg)
 	return service.Config{
 		// Built here, not defaulted by service.New, so the analysis routes
 		// mounted beside go/service's resolve the same sessions and every
@@ -217,7 +226,6 @@ func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config,
 		Runs:            postgres.NewRuns(pool),
 		RunChats:        postgres.NewRunChats(pool),
 		Analyses:        postgres.NewAnalyses(pool),
-		DeviceLinks:     postgres.NewDeviceLinks(pool, policy, postgres.DeviceLinksConfig{Now: now}),
 		Resolver:        service.Resolvers{provider, doiProvider},
 		Searcher:        provider,
 		InstitutionKey:  cfg.InstitutionKey,
@@ -228,6 +236,12 @@ func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config,
 		},
 		EarlierInstitutionKeys: cfg.EarlierInstitutionKeys,
 	}
+}
+
+// participantPolicy is how the service verifies a member's signature: from
+// the origins it allows.
+func participantPolicy(cfg *config.Config) signing.Policy {
+	return signing.ParticipantPolicy(cfg.AllowedOrigins...)
 }
 
 // filesBucket serves svc's bytes from the bucket cfg names, through objects,
