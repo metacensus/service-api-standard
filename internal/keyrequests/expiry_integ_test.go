@@ -100,12 +100,13 @@ func newKey(t *testing.T) *ecdsa.PrivateKey {
 }
 
 // TestKeyRequests_ExpireOnTheClock: a request written while live is absent
-// once the store's clock passes its expires, and its id is free again.
+// once the store's clock passes its expires, and its id is free again, under
+// the verifier it is posted again with.
 func TestKeyRequests_ExpireOnTheClock(t *testing.T) {
 	k, c := open(t)
 	ctx := t.Context()
 	req, keyID := request(t, newKey(t), c.now(), 10*time.Minute)
-	if err := k.CreateKeyRequest(ctx, store.KeyRequestCreate{Request: req}); err != nil {
+	if err := k.CreateKeyRequest(ctx, store.KeyRequestCreate{Request: req, SessionVerifier: "first"}); err != nil {
 		t.Fatalf("CreateKeyRequest = %v, want nil", err)
 	}
 	if err := k.CreateKeyRequest(ctx, store.KeyRequestCreate{Request: req}); store.KindOf(err) != store.AlreadyExists {
@@ -117,7 +118,7 @@ func TestKeyRequests_ExpireOnTheClock(t *testing.T) {
 	if _, err := k.GetKeyRequest(ctx, req.GetId()); store.KindOf(err) != store.NotFound {
 		t.Errorf("GetKeyRequest after expires = %v, want NotFound", err)
 	}
-	if err := k.SpendKeyRequest(ctx, store.KeyRequestSpend{ID: req.GetId()}); store.KindOf(err) != store.NotFound {
+	if err := k.SpendKeyRequest(ctx, store.KeyRequestSpend{ID: req.GetId(), SessionVerifier: "first"}); store.KindOf(err) != store.NotFound {
 		t.Errorf("SpendKeyRequest after expires = %v, want NotFound", err)
 	}
 	if held, err := k.KeyRequestHoldsKey(ctx, []string{keyID}); err != nil || held {
@@ -125,12 +126,18 @@ func TestKeyRequests_ExpireOnTheClock(t *testing.T) {
 	}
 	again, _ := request(t, newKey(t), c.now(), 10*time.Minute)
 	again.Id = req.GetId()
-	if err := k.CreateKeyRequest(ctx, store.KeyRequestCreate{Request: again}); err != nil {
+	if err := k.CreateKeyRequest(ctx, store.KeyRequestCreate{Request: again, SessionVerifier: "second"}); err != nil {
 		t.Fatalf("CreateKeyRequest under the expired id = %v, want nil", err)
 	}
 	got, err := k.GetKeyRequest(ctx, again.GetId())
 	if err != nil || got.GetPublicKey() != again.GetPublicKey() {
 		t.Errorf("GetKeyRequest = %v, %v; want the request posted again", got, err)
+	}
+	if err := k.SpendKeyRequest(ctx, store.KeyRequestSpend{ID: again.GetId(), SessionVerifier: "first"}); store.KindOf(err) != store.Unauthenticated {
+		t.Errorf("SpendKeyRequest under the expired request's verifier = %v, want Unauthenticated", err)
+	}
+	if err := k.SpendKeyRequest(ctx, store.KeyRequestSpend{ID: again.GetId(), SessionVerifier: "second"}); err != nil {
+		t.Errorf("SpendKeyRequest under its own verifier = %v, want nil", err)
 	}
 }
 
