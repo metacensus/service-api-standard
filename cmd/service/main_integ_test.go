@@ -953,16 +953,12 @@ func TestServiceConfig_KeyRevocationEndsSessions(t *testing.T) {
 	var self v1.UserSigned
 	call(t, ts, "/self", signedUp.GetToken(), nil, http.StatusOK, &self)
 
-	// An account keeps two live keys, so it enrols two more before it revokes one.
-	var keyIDs []string // as Signature.key_id
-	for range 2 {
-		device := signtest.New(t, rpID, origin)
-		content := &v1.Key{PublicKey: device.PublicKey, CredentialId: "credential", UserId: self.GetId()}
-		interp, sig := me.Sign(content)
-		_, possession := device.Sign(content)
-		call(t, ts, "/self/key", signedUp.GetToken(), &v1.KeyCreateRequest{Content: content, Interpretation: interp, UserSignature: sig, Possession: possession}, http.StatusOK, &v1.KeySigned{})
-		keyIDs = append(keyIDs, possession.GetKeyId())
-	}
+	// An account keeps one live key, so it enrols another before it revokes one.
+	device := signtest.New(t, rpID, origin)
+	content := &v1.Key{PublicKey: device.PublicKey, CredentialId: "credential", UserId: self.GetId()}
+	interp, sig = me.Sign(content)
+	_, possession := device.Sign(content)
+	call(t, ts, "/self/key", signedUp.GetToken(), &v1.KeyCreateRequest{Content: content, Interpretation: interp, UserSignature: sig, Possession: possession}, http.StatusOK, &v1.KeySigned{})
 	var ch v1.LoginChallenge
 	call(t, ts, "/login-challenge", "", &v1.LoginChallengeCreateRequest{}, http.StatusOK, &ch)
 	raw, err := base64.RawURLEncoding.DecodeString(ch.GetChallenge())
@@ -972,7 +968,7 @@ func TestServiceConfig_KeyRevocationEndsSessions(t *testing.T) {
 	var loggedIn v1.Session
 	call(t, ts, "/login", "", &v1.LoginRequest{Assertion: me.Login(raw)}, http.StatusOK, &loggedIn)
 
-	revocation := &v1.KeyRevocation{KeyIds: keyIDs[:1], UserId: self.GetId()}
+	revocation := &v1.KeyRevocation{KeyIds: []string{possession.GetKeyId()}, UserId: self.GetId()}
 	interp, sig = me.Sign(revocation)
 	call(t, ts, "/self/key-revocation", loggedIn.GetToken(), &v1.KeyRevocationCreateRequest{Content: revocation, Interpretation: interp, UserSignature: sig}, http.StatusOK, &v1.KeyRevocationSigned{})
 

@@ -32,10 +32,11 @@ func TestStore_Conformance(t *testing.T) {
 		Unsigned: func(t *testing.T) store.Unsigned {
 			return postgres.NewUnsigned(pgtest.Shared(t))
 		},
-		Signatures: storetest.Hard,
-		UnknownKey: true,
-		Tamper:     tamper,
-		Alter:      alter,
+		Signatures:  storetest.Hard,
+		OneKeyFloor: true,
+		UnknownKey:  true,
+		Tamper:      tamper,
+		Alter:       alter,
 	})
 }
 

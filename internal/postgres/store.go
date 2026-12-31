@@ -237,7 +237,7 @@ func (s *Store) CreateKeyRevocation(ctx context.Context, callerID string, record
 				live++
 			}
 		}
-		if live < 2 {
+		if live == 0 {
 			return store.InvalidContent
 		}
 		for _, keyID := range named {
