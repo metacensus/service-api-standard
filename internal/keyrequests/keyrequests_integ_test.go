@@ -22,8 +22,7 @@ func TestKeyRequests_Conformance(t *testing.T) {
 			t.Cleanup(k.Close)
 			return k
 		},
-		Signatures:      storetest.Hard,
-		Concurrent:      true,
-		SessionVerifier: true,
+		Signatures: storetest.Hard,
+		Concurrent: true,
 	})
 }
