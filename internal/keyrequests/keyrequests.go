@@ -61,6 +61,7 @@ func New(cfg valkey.Config, policy signing.Policy, now func() time.Time) (*KeyRe
 	return &KeyRequests{vk: c, prefix: cfg.Prefix, timeout: timeout, policy: policy, now: now}, nil
 }
 
+// Close closes the connection to the store.
 func (k *KeyRequests) Close() { k.vk.Close() }
 
 var (
