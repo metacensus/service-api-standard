@@ -45,10 +45,10 @@ func enrolAccount(t *testing.T, s *postgres.Store, devices int) account {
 	return a
 }
 
-// revocation is a's revocation of keyIDs, signed by its sign-up key.
-func (a account) revocation(keyIDs ...string) *v1.KeyRevocationSigned {
+// revocation is a's revocation of keyIDs, signed by signer.
+func (a account) revocation(signer *signtest.Participant, keyIDs ...string) *v1.KeyRevocationSigned {
 	r := &v1.KeyRevocationSigned{Id: store.NewID(store.KeyRevocationID), Recorded: timestamppb.Now(), Content: &v1.KeyRevocation{UserId: a.id, KeyIds: keyIDs}}
-	r.Interpretation, r.UserSignature = a.signUp.Sign(r.GetContent())
+	r.Interpretation, r.UserSignature = signer.Sign(r.GetContent())
 	return r
 }
 
@@ -70,9 +70,9 @@ func TestRevokedKeys_OnlyGrow(t *testing.T) {
 			ctx := t.Context()
 			pool := pgtest.Fresh(t)
 			s := postgres.New(pool, policy)
-			a := enrolAccount(t, s, 2)
+			a := enrolAccount(t, s, 1)
 			revoked := a.devices[0].KeyID
-			if err := s.CreateKeyRevocation(ctx, a.id, a.revocation(revoked)); err != nil {
+			if err := s.CreateKeyRevocation(ctx, a.id, a.revocation(a.signUp, revoked)); err != nil {
 				t.Fatalf("CreateKeyRevocation: %v", err)
 			}
 
@@ -95,15 +95,17 @@ func TestRevokedKeys_OnlyGrow(t *testing.T) {
 	}
 }
 
-// TestStore_CreateKeyRevocationConcurrent holds the floor of two live keys
-// under concurrency: of two revocations that together leave one, exactly one
-// is stored and the other is InvalidContent.
+// TestStore_CreateKeyRevocationConcurrent holds the floor of one live key
+// under concurrency: of two revocations that together leave none, exactly one
+// is stored and the other is InvalidContent. Each is signed by the key it
+// names, so the one that loses is still signed by a live key and meets the
+// floor rather than the signer check.
 func TestStore_CreateKeyRevocationConcurrent(t *testing.T) {
 	ctx := t.Context()
 	s := postgres.New(pgtest.Shared(t), policy)
 	for range 20 {
-		a := enrolAccount(t, s, 2)
-		revocations := []*v1.KeyRevocationSigned{a.revocation(a.devices[0].KeyID), a.revocation(a.devices[1].KeyID)}
+		a := enrolAccount(t, s, 1)
+		revocations := []*v1.KeyRevocationSigned{a.revocation(a.signUp, a.signUp.KeyID), a.revocation(a.devices[0], a.devices[0].KeyID)}
 		errs := make([]error, len(revocations))
 		var wg sync.WaitGroup
 		for i, r := range revocations {
@@ -123,7 +125,7 @@ func TestStore_CreateKeyRevocationConcurrent(t *testing.T) {
 			}
 		}
 		if stored != 1 || refused != 1 {
-			t.Fatalf("stored %d and refused %d of two revocations crossing the floor, want 1 and 1", stored, refused)
+			t.Fatalf("stored %d and refused %d of two revocations that together leave no live key, want 1 and 1", stored, refused)
 		}
 		listed, err := s.ListKeyRevocations(ctx, a.id)
 		if err != nil {
