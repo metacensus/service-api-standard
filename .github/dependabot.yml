@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # The organization's libraries move together through one fan-out, not per repository.
+    ignore:
+      - dependency-name: "github.com/metacensus/*"
+      - dependency-name: "@metacensus/*"
     groups:
       gomod:
         applies-to: version-updates

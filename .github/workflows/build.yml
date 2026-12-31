@@ -129,4 +129,11 @@ jobs:
           platforms: linux/amd64
           cache-from: type=gha,scope=image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=image,mode=max' || '' }}
+      - name: The image runs as a non-root user
+        run: |
+          user=$(docker image inspect --format '{{.Config.User}}' metacensus/service-api-standard:ci)
+          case "$user" in
+            ""|root|0|0:*|root:*) echo "Config.User is '$user'; the image must run as a non-root user"; exit 1 ;;
+          esac
+          echo "Config.User is $user"
       - run: make test-artifact SERVICE_IMAGE=metacensus/service-api-standard:ci

@@ -4,8 +4,8 @@
 # Pinned to the native build platform, not the target: Go cross-compiles, so the
 # compile runs once at native speed and emits a binary per target instead of
 # running the compiler under QEMU. buildx supplies TARGETOS/TARGETARCH.
-# go.mod's `go` directive is a floor; the image tag floats within 1.27.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
+# The tag equals go.mod's `go` directive; the digest keeps a rebuild on the same base.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 WORKDIR /src
 
 ARG TARGETOS
@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # --- Runner stage ------------------------------------------------------------
 # Pinned by digest so a rebuild gets the same base; Dependabot bumps the
 # digest and the nightly image scan catches a finding still unfixed.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runner
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runner
 WORKDIR /app
 ENV PORT=3001
 
@@ -36,8 +36,8 @@ RUN apk add --no-cache ca-certificates && apk upgrade --no-cache busybox
 COPY --from=builder /out/service /app/service
 
 # Nothing here needs root, and the service never writes to the filesystem.
-RUN addgroup -S app && adduser -S -G app app
-USER app
+RUN addgroup -S -g 65532 app && adduser -S -u 65532 -G app app
+USER 65532:65532
 
 EXPOSE ${PORT}
 
