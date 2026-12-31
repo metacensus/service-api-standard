@@ -1,9 +1,9 @@
 // Package keyrequests is store.KeyRequests in Valkey, the store that holds
 // sessions, so every replica reads the same requests and none outlives its
-// expiry. Each request is a hash under its id, holding its record, its expiry
-// and whether its session was taken, and expiring then; each key a request
-// names is a key under its thumbprint, holding the latest expiry of the
-// requests naming it, and expiring then. Nothing sweeps: the store drops each
+// expiry. Each request is a hash under its id, holding its record, its expiry,
+// the digest of its session verifier and whether its session was taken, and
+// expiring then; each key a request names is a key under its thumbprint,
+// holding the latest expiry of the requests naming it, and expiring then. Nothing sweeps: the store drops each
 // at its expiry. Every instant a promise turns on is the caller's clock,
 // passed into the store, as go/valkey's are.
 //
@@ -13,8 +13,10 @@ package keyrequests
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -68,27 +70,30 @@ var (
 	// createScript writes a request unless a live one holds its id, and keeps
 	// its key held at least as long. It answers 1, or nil while the id is
 	// held. A request already expired is written nowhere. KEYS: the request,
-	// its key. ARGV: now and expires in Unix milliseconds, the record.
+	// its key. ARGV: now and expires in Unix milliseconds, the record, the
+	// verifier's digest.
 	createScript = vk.NewLuaScript(`
 local now, expires = tonumber(ARGV[1]), tonumber(ARGV[2])
 local held = tonumber(redis.call('HGET', KEYS[1], 'expires'))
 if held and held > now then return false end
 if expires <= now then return 1 end
 redis.call('DEL', KEYS[1])
-redis.call('HSET', KEYS[1], 'record', ARGV[3], 'expires', ARGV[2], 'spent', '0')
+redis.call('HSET', KEYS[1], 'record', ARGV[3], 'expires', ARGV[2], 'verifier', ARGV[4], 'spent', '0')
 redis.call('PEXPIREAT', KEYS[1], ARGV[2])
 local key = tonumber(redis.call('GET', KEYS[2]))
 if not key or key < expires then redis.call('SET', KEYS[2], ARGV[2], 'PXAT', ARGV[2]) end
 return 1
 `)
 
-	// spendScript marks a live request's session taken. It answers 1 for the
-	// spend, 0 for a request already spent, and nil for none live. KEYS: the
-	// request. ARGV: now in Unix milliseconds.
+	// spendScript marks a live request's session taken under its verifier.
+	// It answers 1 for the spend, -1 for another verifier, 0 for a request
+	// already spent, and nil for none live. KEYS: the request. ARGV: now in
+	// Unix milliseconds, the verifier's digest.
 	spendScript = vk.NewLuaScript(`
-local rec = redis.call('HMGET', KEYS[1], 'expires', 'spent')
+local rec = redis.call('HMGET', KEYS[1], 'expires', 'verifier', 'spent')
 if not rec[1] or tonumber(rec[1]) <= tonumber(ARGV[1]) then return false end
-if rec[2] == '1' then return 0 end
+if rec[2] ~= ARGV[2] then return -1 end
+if rec[3] == '1' then return 0 end
 redis.call('HSET', KEYS[1], 'spent', '1')
 return 1
 `)
@@ -118,7 +123,7 @@ func (k *KeyRequests) CreateKeyRequest(ctx context.Context, create store.KeyRequ
 	defer cancel()
 	err = createScript.Exec(call, k.vk,
 		[]string{k.key("keyrequest", req.GetId()), k.key("keyrequest-key", keyID)},
-		[]string{millis(k.now()), millis(req.GetExpires().AsTime()), string(doc)},
+		[]string{millis(k.now()), millis(req.GetExpires().AsTime()), string(doc), digest(create.SessionVerifier)},
 	).Error()
 	if vk.IsValkeyNil(err) {
 		return store.AlreadyExists
@@ -134,12 +139,14 @@ func (k *KeyRequests) SpendKeyRequest(ctx context.Context, spend store.KeyReques
 	const op = "SpendKeyRequest"
 	call, cancel := k.bound(ctx)
 	defer cancel()
-	spent, err := spendScript.Exec(call, k.vk, []string{k.key("keyrequest", spend.ID)}, []string{millis(k.now())}).AsInt64()
+	spent, err := spendScript.Exec(call, k.vk, []string{k.key("keyrequest", spend.ID)}, []string{millis(k.now()), digest(spend.SessionVerifier)}).AsInt64()
 	switch {
 	case vk.IsValkeyNil(err):
 		return store.NotFound
 	case err != nil:
 		return k.failed(op, err)
+	case spent < 0:
+		return store.Unauthenticated
 	case spent == 0:
 		return store.AlreadyExists
 	}
@@ -226,6 +233,14 @@ func (k *KeyRequests) failed(op string, err error) error {
 }
 
 func (k *KeyRequests) key(kind, id string) string { return k.prefix + kind + ":" + id }
+
+// digest is the SHA-256 of a session verifier, which the store keeps and
+// compares in its place, so how long the comparison takes says nothing of the
+// verifier itself.
+func digest(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return hex.EncodeToString(sum[:])
+}
 
 func millis(t time.Time) string { return strconv.FormatInt(t.UnixMilli(), 10) }
 
