@@ -3,6 +3,8 @@ name: Actions audit
 on:
   pull_request:
     paths: [".github/**"]
+  push:
+    branches: [main]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
