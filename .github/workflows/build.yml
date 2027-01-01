@@ -2,6 +2,11 @@ name: Build
 
 on:
   workflow_call:
+    inputs:
+      # A green pull request run held this tree: Lint, the unit tests and the Postgres adapter skip, and the image still builds.
+      proven:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,6 +14,7 @@ permissions:
 jobs:
   lint:
     name: Lint
+    if: ${{ !inputs.proven }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,6 +37,7 @@ jobs:
 
   test:
     name: Unit tests
+    if: ${{ !inputs.proven }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -51,6 +58,7 @@ jobs:
 
   adapter:
     name: Postgres adapter
+    if: ${{ !inputs.proven }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
