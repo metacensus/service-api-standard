@@ -29,7 +29,6 @@ import (
 
 	"github.com/metacensus/service-api-standard/internal/analysis"
 	"github.com/metacensus/service-api-standard/internal/config"
-	"github.com/metacensus/service-api-standard/internal/keyrequests"
 	"github.com/metacensus/service-api-standard/internal/objectstore"
 	"github.com/metacensus/service-api-standard/internal/postgres"
 	"github.com/metacensus/service-api-standard/internal/reviewseed"
@@ -87,13 +86,6 @@ func run(logger *slog.Logger) int {
 			slog.String("event", "institution_key_generated"), slog.String("rp_id", cfg.InstitutionRPID))
 	}
 	svc := serviceConfig(pool, store, cfg, pubmed.DefaultBaseURL, doi.DefaultBaseURL, logger)
-	requests, err := keyrequests.New(cfg.Valkey, participantPolicy(cfg), svc.Now)
-	if err != nil {
-		logger.Error("refusing to start", slog.String("error", err.Error()))
-		return 1
-	}
-	defer requests.Close()
-	svc.KeyRequests = requests
 	if cfg.FilesBucket != "" {
 		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.AWSRegion))
 		if err != nil {
@@ -185,10 +177,10 @@ const (
 const doiRate = 5
 
 // serviceConfig is what the process serves, its records in pool and its
-// sessions, challenges, rate counts and provider pacing in store, which every
-// replica shares; pubmedBase is the NCBI endpoint its Resolver and Searcher
-// call, doiBase the doi.org endpoint its Resolver falls back to. Run sets its
-// KeyRequests, which reach the store on a connection of their own.
+// sessions, challenges, key requests, rate counts and provider pacing in
+// store, which every replica shares; pubmedBase is the NCBI endpoint its
+// Resolver and Searcher call, doiBase the doi.org endpoint its Resolver falls
+// back to.
 func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config, pubmedBase, doiBase string, logger *slog.Logger) service.Config {
 	perSecond := rate.Limit(unkeyedRate)
 	if cfg.NCBIAPIKey != "" {
@@ -216,6 +208,7 @@ func serviceConfig(pool *pgxpool.Pool, store *valkey.Client, cfg *config.Config,
 		// the clock go/service is given.
 		Sessions:        valkey.NewSessions(store, auth.MemoryConfig{Now: now}),
 		Challenges:      valkey.NewChallenges(store, auth.ChallengeConfig{Now: now}),
+		KeyRequests:     valkey.NewKeyRequests(store, policy, now),
 		Counters:        valkey.NewCounters(store, now),
 		Now:             now,
 		Store:           postgres.New(pool, policy, storeOptions(cfg)...),

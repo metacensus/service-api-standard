@@ -77,7 +77,7 @@ api-check:
 	go build ./...
 	go test -count=1 ./...
 	@# -p 1: no two test binaries race to start testcontainers' Ryuk reaper
-	go test -tags=integration -count=1 -p 1 -timeout 15m -run '_Conformance$$' ./internal/postgres/ ./internal/objectstore/ ./internal/keyrequests/
+	go test -tags=integration -count=1 -p 1 -timeout 15m -run '_Conformance$$' ./internal/postgres/ ./internal/objectstore/
 
 ## fmt — rewrite with gofmt
 fmt:
