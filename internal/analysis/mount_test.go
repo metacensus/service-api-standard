@@ -60,7 +60,7 @@ func TestMount_LogsTheErrorBehindEach5xx(t *testing.T) {
 			mux := http.NewServeMux()
 			mount.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
 
-			tok, err := sessions.Issue(t.Context(), member)
+			tok, err := sessions.IssueWithKey(t.Context(), member, "key-1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func TestMount_GatesTheRoutesItServes(t *testing.T) {
 			mount := Mount{Handlers: handlers, RunChat: chat, Routes: New(Config{Store: fakeStore{}, Analyses: an, Handlers: handlers, Worker: worker, Runner: &runner{}})}
 			mux := http.NewServeMux()
 			mount.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
-			tok, err := sessions.Issue(t.Context(), notMember)
+			tok, err := sessions.IssueWithKey(t.Context(), notMember, "key-1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestMount_ServesSendRunChatMessage(t *testing.T) {
 			}
 			mux := http.NewServeMux()
 			mount.Register(apiserver.StdMux{ServeMux: mux}, &apiserver.Runtime{Prefix: routes.Prefix, PathValue: apiserver.StdPathValue})
-			tok, err := sessions.Issue(t.Context(), member)
+			tok, err := sessions.IssueWithKey(t.Context(), member, "key-1")
 			if err != nil {
 				t.Fatal(err)
 			}

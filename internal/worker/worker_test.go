@@ -112,7 +112,7 @@ func TestBindings_InTheManifest(t *testing.T) {
 
 func TestAdmission_Middleware(t *testing.T) {
 	users := auth.NewMemorySessions()
-	member, err := users.Issue(t.Context(), "user-1")
+	member, err := users.IssueWithKey(t.Context(), "user-1", "key-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestWithWorker_KeepsAccountSessions(t *testing.T) {
 			if !ok {
 				return
 			}
-			tok, err := tt.wrapped.Issue(t.Context(), "ada")
+			tok, err := tt.wrapped.IssueWithKey(t.Context(), "ada", "key-1")
 			if err != nil {
 				t.Fatal(err)
 			}

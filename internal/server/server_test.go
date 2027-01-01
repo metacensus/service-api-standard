@@ -571,9 +571,9 @@ func TestServer_CreatePublicationReadsScheme(t *testing.T) {
 	held := &v1.Publication{Id: "pub:1", Identifiers: []*v1.Identifier{{Scheme: v1.Identifier_Doi, Value: doi}}}
 	st := &found{pub: held}
 	sessions := auth.NewMemorySessions()
-	tokens, err := sessions.Issue(context.Background(), "user:1")
+	tokens, err := sessions.IssueWithKey(context.Background(), "user:1", "key-1")
 	if err != nil {
-		t.Fatalf("Issue: %v", err)
+		t.Fatalf("IssueWithKey: %v", err)
 	}
 	api := service.New(service.Config{Store: &fakeStore{}, Unsigned: st, Sessions: sessions, Challenges: auth.NewMemoryChallenges(auth.ChallengeConfig{})})
 	ts := httptest.NewServer(New(0, api, slog.New(slog.DiscardHandler)).Handler())
