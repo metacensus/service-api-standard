@@ -9,7 +9,8 @@ permissions:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    # CHECK_RUNNER names the cluster's runner; unset, the job runs hosted. The job holds no secret or token.
+    runs-on: ${{ vars.CHECK_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +32,8 @@ jobs:
 
   test:
     name: Unit tests
-    runs-on: ubuntu-latest
+    # CHECK_RUNNER names the cluster's runner; unset, the job runs hosted. The job holds no secret or token.
+    runs-on: ${{ vars.CHECK_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
