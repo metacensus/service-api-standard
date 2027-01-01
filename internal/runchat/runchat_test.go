@@ -79,7 +79,7 @@ func (a *agent) Wake(_ context.Context, m *v1.RunChatMessage) error {
 func as(t *testing.T, caller string) context.Context {
 	t.Helper()
 	s := auth.NewMemorySessions()
-	tok, err := s.Issue(t.Context(), caller)
+	tok, err := s.IssueWithKey(t.Context(), caller, "key-1")
 	if err != nil {
 		t.Fatal(err)
 	}

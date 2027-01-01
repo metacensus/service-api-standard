@@ -96,7 +96,7 @@ func (f *fakeAnalyses) AnalysisSessionSandbox(context.Context, string, string) (
 func as(t *testing.T, caller string) context.Context {
 	t.Helper()
 	s := auth.NewMemorySessions()
-	tok, err := s.Issue(t.Context(), caller)
+	tok, err := s.IssueWithKey(t.Context(), caller, "key-1")
 	if err != nil {
 		t.Fatal(err)
 	}

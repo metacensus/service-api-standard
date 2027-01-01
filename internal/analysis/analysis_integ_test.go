@@ -91,7 +91,7 @@ func TestSendAnalysisChatMessage_SessionState(t *testing.T) {
 func callerCtx(t *testing.T) context.Context {
 	t.Helper()
 	s := auth.NewMemorySessions()
-	tok, err := s.Issue(t.Context(), member)
+	tok, err := s.IssueWithKey(t.Context(), member, "key-1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -980,7 +980,7 @@ func TestServiceConfig_KeyRevocationEndsSessions(t *testing.T) {
 }
 
 // TestServiceConfig_RevokeCallerConcurrentRefresh races the served sessions'
-// RevokeCaller with a Refresh of each of the caller's lineages and a logout of
+// RevokeCaller with a RenewWithKey of each of the caller's lineages and a logout of
 // one more of its lineages: once all return, no token of the caller resolves
 // or refreshes, whichever won each race.
 func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
@@ -995,7 +995,7 @@ func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
 		caller := fmt.Sprintf("user:revoke-%d", round)
 		var toks []auth.Tokens
 		for range lineages + 1 {
-			tok, err := s.Issue(ctx, caller)
+			tok, err := s.IssueWithKey(ctx, caller, "key-1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1009,7 +1009,7 @@ func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
 		for _, tok := range toks[:lineages] {
 			wg.Go(func() {
 				<-start
-				_, next, err := s.Refresh(ctx, tok.Refresh)
+				_, _, next, err := s.RenewWithKey(ctx, tok.Refresh)
 				mu.Lock()
 				defer mu.Unlock()
 				switch {
@@ -1034,13 +1034,13 @@ func TestServiceConfig_RevokeCallerConcurrentRefresh(t *testing.T) {
 		}
 		wg.Wait()
 		for _, err := range errs {
-			t.Errorf("a racing Refresh or Revoke = %v, want nil or a refusal", err)
+			t.Errorf("a racing RenewWithKey or Revoke = %v, want nil or a refusal", err)
 		}
 		for _, tok := range minted {
 			if _, err := s.Resolve(ctx, tok.Access); err == nil {
 				t.Fatalf("round %d: an access token resolves after RevokeCaller", round)
 			}
-			if _, _, err := s.Refresh(ctx, tok.Refresh); err == nil {
+			if _, _, _, err := s.RenewWithKey(ctx, tok.Refresh); err == nil {
 				t.Fatalf("round %d: a refresh token refreshes after RevokeCaller", round)
 			}
 		}
