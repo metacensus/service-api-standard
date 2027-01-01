@@ -237,6 +237,11 @@ func (*analyses) GetAnalysisSpec(_ context.Context, topic, spec string, revision
 	return held, nil
 }
 
+// AnalysisSessionSandbox answers that the spec has no session.
+func (*analyses) AnalysisSessionSandbox(context.Context, string, string) (v1.AnalysisSandbox_Kind, error) {
+	return v1.AnalysisSandbox_Unspecified, nil
+}
+
 func (a *analyses) CreateAnalysis(_ context.Context, record *v1.Analysis, runner string) error {
 	if a.createErr != nil {
 		return a.createErr
