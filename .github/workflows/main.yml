@@ -24,8 +24,22 @@ env:
   AWS_REGION: us-east-2
 
 jobs:
+  # A push whose tree a green pull request run held skips the lint and tests; the image still builds and publishes.
+  tree:
+    name: Tree passed
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: metacensus/skills/.github/workflows/tree-passed.yml@091764f8b2389a5ef5ddd243b317960278cfe7c1 # main
+    with:
+      workflow: pull_request.yml
+
   build:
+    needs: tree
     uses: ./.github/workflows/build.yml
+    with:
+      proven: ${{ needs.tree.outputs.passed == 'true' }}
 
   # Main builds go to this app's private ECR repository, for environments that
   # track main; releases go to public Docker Hub (release.yml).
