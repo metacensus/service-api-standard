@@ -11,8 +11,7 @@ on:
 
 # Every run is a group of its own and none is cancelled, so each push to main
 # finishes its run and no staging rollout stops midway. Runs may overlap: only
-# a run whose commit is main's head when publish starts moves main and restarts
-# staging.
+# a run whose commit is main's head when it moves main restarts staging.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
@@ -36,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     outputs:
-      current: ${{ steps.head.outputs.current }}
+      current: ${{ steps.move.outputs.current }}
     permissions:
       contents: read
       id-token: write
@@ -54,7 +53,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A re-run of an older main run must not move main back to its commit.
+      # A weekly rebuild tags main as it builds, so it checks here that its
+      # commit is main's head.
       - name: Check this commit is main's head
         id: head
         run: |
@@ -90,12 +90,6 @@ jobs:
             exit 1
           fi
 
-      - name: Point main at the existing image
-        if: steps.existing.outputs.image != '' && steps.head.outputs.current == 'true'
-        env:
-          IMAGE: ${{ steps.existing.outputs.image }}
-        run: docker buildx imagetools create --prefer-index=false --tag "${IMAGE%:*}:main" "$IMAGE"
-
       - name: Extract metadata for Docker
         if: steps.existing.outputs.image == ''
         id: meta
@@ -105,7 +99,7 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=${{ steps.existing.outputs.tag }},enable=${{ github.event_name == 'push' }}
-            type=ref,event=branch,enable=${{ steps.head.outputs.current == 'true' }}
+            type=ref,event=branch,enable=${{ github.event_name == 'schedule' && steps.head.outputs.current == 'true' }}
 
       # One platform, the nodes', and no attestations: the push is a single
       # manifest rather than an index, so the repository's untagged-image expiry
@@ -122,6 +116,26 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      # Builds take minutes, so a newer push can land meanwhile: the check sits
+      # right before the tag move, and a run for an older commit moves nothing,
+      # so it can never move staging back.
+      - name: Move main to this commit's image
+        id: move
+        if: github.event_name == 'push'
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ steps.existing.outputs.tag }}
+        run: |
+          head=$(git ls-remote origin refs/heads/main | awk '$2 == "refs/heads/main" {print $1}')
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::$GITHUB_SHA is no longer main's head ($head); main and staging stay where they are."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          image="$REGISTRY/$ECR_REPOSITORY"
+          docker buildx imagetools create --prefer-index=false --tag "$image:main" "$image:$TAG"
+          echo "current=true" >> "$GITHUB_OUTPUT"
 
   # The rollout role may only restart this app's Deployment in staging; with
   # pull Always, the restart runs the image publish just moved main to. A run
